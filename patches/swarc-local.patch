@@ -1884,10 +1884,59 @@ index 4aa597a..d23f536 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..e2c9a3b 100644
+index d72bda4..479a2bc 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
-@@ -1151,6 +1151,16 @@ std::string ClassKey(uint32_t name) {
+@@ -521,7 +521,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+       }
+       AttachClip();
+       bool clipped = g_clip.on && g_clip.hwnd == h;
+-      if (clipped || ExclusiveSize(h, &mw, &mh)) {
++      bool exclusive = ExclusiveSize(h, &mw, &mh);
++      // Exclusive mode only makes the cursor virtual while the game
++      // actually drives it by relative motion: it grabbed the pointer
++      // or re-centres it with SetCursorPos. A free pointer in a host
++      // window maps absolutely, so the game's software cursor stays
++      // under the host pointer.
++      bool recentre = int64_t(TickCount()) - g_last_recentre_ms.load() <= 250;
++      SDL_Window* sdl = SdlWindowFor(h);
++      bool grabbed = sdl && SDL_GetWindowRelativeMouseMode(sdl);
++      if (clipped || (exclusive && (grabbed || recentre))) {
+         // Virtual cursor: the game recentres it with SetCursorPos every
+         // frame and steers its own pointer by the difference, as on a
+         // fullscreen Windows desktop. Real motion moves the virtual
+@@ -1086,6 +1095,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+   return w ? w->sdl : nullptr;
+ }
+ 
++bool HostCursorVisible() {
++  if (g_cursor_count < 0) return false;
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows)
++    if (!w.destroyed && w.mode_w) return false;  // DirectDraw/D3D exclusive hides it
++  return true;
++}
++
++void UpdateHostCursor() {
++  if (!g_sdl_up || Background()) return;
++  if (HostCursorVisible())
++    SDL_ShowCursor();
++  else
++    SDL_HideCursor();
++}
++
+ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+   SDL_Window* sdl;
+   {
+@@ -1098,6 +1123,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+   }
+   if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
+   UpdateFullscreen(hwnd);
++  UpdateHostCursor();
+ }
+ 
+ void ShowWindowNoActivate(uint32_t hwnd) {
+@@ -1151,6 +1177,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -1904,7 +1953,7 @@ index d72bda4..e2c9a3b 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1224,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1250,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -1913,7 +1962,15 @@ index d72bda4..e2c9a3b 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1583,7 +1593,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1326,6 +1362,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+   std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
+   if (g_focus == hwnd) g_focus = 0;
+   if (g_active == hwnd) g_active = 0;
++  UpdateHostCursor();
+   return 1;
+ }
+ 
+@@ -1583,7 +1620,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -1922,7 +1979,21 @@ index d72bda4..e2c9a3b 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -2319,6 +2329,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2133,12 +2170,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+ 
+ HLE("user32.dll", ShowCursor, 1) {
+   g_cursor_count += Arg(c, 0) ? 1 : -1;
+-  if (g_sdl_up && !Background()) {
+-    if (g_cursor_count >= 0)
+-      SDL_ShowCursor();
+-    else
+-      SDL_HideCursor();
+-  }
++  UpdateHostCursor();
+   return uint32_t(g_cursor_count);
+ }
+ 
+@@ -2319,6 +2351,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  

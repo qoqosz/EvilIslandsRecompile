@@ -34,6 +34,13 @@
   (movd/movq, paddw, pmullw, pmulhw, punpcklbw/lwd, packuswb, pand/por/pxor,
   psllw/psrlw, reg/imm forms) and verifies lift report has no MMX
   unimplemented sites.
+- Fixed software-cursor/host-pointer mismatch: in DirectDraw exclusive mode
+  SwARc now maps the free host pointer absolutely instead of accumulating a
+  virtual cursor from (0,0) (unless the game clips/grabs the pointer or
+  re-centres with SetCursorPos), and hides the host cursor while an exclusive
+  mode window is active. Verified with `EVILISLANDS_TEST_INPUT` pointer event
+  and screenshots; `tools/check_cursor.py` asserts the game cursor lands under
+  the pointer.
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
@@ -47,6 +54,5 @@
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
 
 ## Next step
-- Verify rendered frames/input (title/menu) using SDL window/GPU capture or
-  window screenshot; then trace an input-driven session, implement remaining
-  frequent unimplemented imports if hit, and fix audio sample-handle warning.
+- Test menu navigation/clicks with real and scripted input; implement remaining
+  frequent unimplemented imports if hit; fix audio sample-handle warning.
