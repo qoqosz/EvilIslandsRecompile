@@ -1,0 +1,41 @@
+image_base 0x00400000  image_size 0x3d7000  entry 0x006ec226  timestamp 0x3abf0db3
+relocations: NONE (fixed base)
+sections:
+  .text    va 0x00401000 vsize  0x339670 raw  0x33a000 chars 0x60000020
+  .rdata   va 0x0073b000 vsize   0x478b2 raw   0x48000 chars 0x40000040
+  .data    va 0x00783000 vsize   0x49298 raw   0x19000 chars 0xc0000040
+  .rsrc    va 0x007cd000 vsize    0x92c8 raw    0xa000 chars 0x40000040
+imports per dll:
+  binkw32.dll    12
+  mss32.dll      47
+  WSOCK32.dll    22
+  DSOUND.dll     1
+  DDRAW.dll      2
+  DINPUT.dll     1
+  WINMM.dll      5
+  KERNEL32.dll   159
+  USER32.dll     151
+  GDI32.dll      83
+  comdlg32.dll   1
+  WINSPOOL.DRV   3
+  ADVAPI32.dll   11
+  SHELL32.dll    2
+  COMCTL32.dll   1
+  ole32.dll      3
+exports: 0 
+rich header (prodid build count):
+   11  8168 8
+   10  8168 1
+   12  7291 6
+   11  8047 11
+   10  8047 173
+   14  7299 41
+   11  8569 50
+    0     0 8
+   19  9049 10
+    1     0 440
+   19  8034 20
+    4  8168 49
+    4  8447 15
+   11  8966 210
+    6  1735 1

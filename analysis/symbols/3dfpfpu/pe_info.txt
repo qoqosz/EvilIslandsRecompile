@@ -1,0 +1,24 @@
+image_base 0x10000000  image_size 0x27000  entry 0x1000ffc9  timestamp 0x388db4f5
+relocations: yes
+sections:
+  .text    va 0x10001000 vsize   0x19d46 raw   0x1a000 chars 0x60000020
+  .rdata   va 0x1001b000 vsize    0x32ec raw    0x4000 chars 0x40000040
+  .data    va 0x1001f000 vsize    0x3c30 raw    0x2000 chars 0xc0000040
+  .data1   va 0x10023000 vsize     0x700 raw    0x1000 chars 0xc0000040
+  .reloc   va 0x10024000 vsize    0x28d6 raw    0x3000 chars 0x42000040
+imports per dll:
+  COMCTL32.dll   1
+  KERNEL32.dll   76
+  USER32.dll     77
+  GDI32.dll      24
+  WINSPOOL.DRV   3
+exports: 1 func=1
+rich header (prodid build count):
+   11  8168 10
+   14  7299 24
+   10  8168 90
+   11  8447 40
+    1     0 348
+   19  8034 14
+    0     0 10
+    4  8447 1
