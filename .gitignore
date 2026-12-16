@@ -1,0 +1,9 @@
+original/
+generated/
+.venv/
+build/
+*.o
+*.a
+*.dylib
+.DS_Store
+SwARc/
