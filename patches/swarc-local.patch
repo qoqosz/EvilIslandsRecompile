@@ -1,0 +1,2497 @@
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index c8e55e3..dc1719e 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -80,6 +80,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
+ add_library(recomp_dinput8 SHARED src/win32/dinput8.cpp)
+ target_link_libraries(recomp_dinput8 PUBLIC recomp_win32 recomp_xinput)
+ 
++# Old DirectInput (dinput.dll, DirectInputCreateEx) for DirectX 7 games.
++add_library(recomp_dinput SHARED src/win32/dinput.cpp)
++target_link_libraries(recomp_dinput PUBLIC recomp_win32 recomp_xinput)
++
+ # Direct3D 9 and D3DX 9 over gfx::Device.
+ add_library(recomp_d3d9 SHARED src/win32/d3d9.cpp
+   src/win32/d3d9_draw.cpp src/win32/d3d9_resource.cpp
+diff --git a/platforms/win32/src/win32/binkw32.cpp b/platforms/win32/src/win32/binkw32.cpp
+index 907ecda..c032ef0 100644
+--- a/platforms/win32/src/win32/binkw32.cpp
++++ b/platforms/win32/src/win32/binkw32.cpp
+@@ -575,6 +575,31 @@ HLE_NAMED("binkw32.dll", "_BinkSetVolume@12", BinkSetVolume, 3) {
+   return 0;
+ }
+ 
++// BinkSetFrameRate(fps, scale): a hint for BinkOpen's default rate. The
++// file's own rate is used here.
++HLE_NAMED("binkw32.dll", "_BinkSetFrameRate@8", BinkSetFrameRate, 2) { return 0; }
++
++// BinkDDSurfaceType(surface): the pixel format of the game's surface.
++// Evil Islands asks for the 16-bit mode it created with SetDisplayMode.
++HLE_NAMED("binkw32.dll", "_BinkDDSurfaceType@4", BinkDDSurfaceType, 1) {
++  return 10;  // BINKSURFACE565
++}
++
++// BinkSetVolume(HBINK, volume): the older 2-argument form, applied to
++// every track (32768 is full volume).
++HLE_NAMED("binkw32.dll", "_BinkSetVolume@8", BinkSetVolumeOld, 2) {
++  std::lock_guard<std::mutex> l(g_mu);
++  Movie* m = Find(Arg(c, 0), "BinkSetVolume");
++  if (!m) return 0;
++  float v = float(std::min<uint32_t>(Arg(c, 1), 65536)) / 32768.0f;
++  std::lock_guard<std::mutex> ml(audio::GetMixer().mu());
++  for (Track& t : m->tracks) {
++    t.volume = v;
++    if (t.voice) t.voice->volume = v;
++  }
++  return 0;
++}
++
+ // BinkGetRealtime(HBINK, BINKREALTIME*, frames): the frame position and
+ // rate; the timing statistics are zero.
+ HLE_NAMED("binkw32.dll", "_BinkGetRealtime@12", BinkGetRealtime, 3) {
+diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
+index ba9ae15..8afcbde 100644
+--- a/platforms/win32/src/win32/d3d7.cpp
++++ b/platforms/win32/src/win32/d3d7.cpp
+@@ -44,6 +44,17 @@ struct VertexBuffer : com::Object {
+   }
+ };
+ 
++struct StateBlock {
++  gfx::FfState ff;
++  uint32_t textures[8] = {};
++  std::map<uint32_t, guest::D3DMATRIX> transforms;
++  guest::D3DVIEWPORT7 viewport{};
++  guest::D3DMATERIAL7 material{};
++  std::map<uint32_t, guest::D3DLIGHT7> lights;
++  std::map<uint32_t, bool> light_on;
++  float clip_planes[32][4] = {};
++};
++
+ struct Device : com::Object {
+   uint32_t d3d = 0;       // IDirect3D7 guest pointer
+   Surface* target = nullptr;
+@@ -56,6 +67,9 @@ struct Device : com::Object {
+   std::map<uint32_t, guest::D3DLIGHT7> lights;
+   std::map<uint32_t, bool> light_on;
+   float clip_planes[32][4] = {};
++  std::map<uint32_t, StateBlock> state_blocks;
++  uint32_t next_state_block = 1;
++  bool recording_state_block = false;
+   // The render and texture stage states, transforms, lights, ... set so
+   // far over Direct3D's defaults: what draws are made with (DrawFf) and
+   // what the Get* methods return.
+@@ -171,6 +185,8 @@ namespace {
+ 
+ using namespace ddraw;
+ 
++void ReleaseStateBlockTextures(StateBlock& sb);
++
+ // ---- IDirect3D7 -------------------------------------------------------------------
+ 
+ HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
+@@ -320,6 +336,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+     d3d = d->d3d;
+     std::memcpy(textures, d->textures, sizeof textures);
+   }
++  if (auto* dev = com::As<Device>(self)) {
++    for (auto& [h, sb] : dev->state_blocks) ReleaseStateBlockTextures(sb);
++    dev->state_blocks.clear();
++  }
+   uint32_t left = com::Release(self);
+   if (!left) {
+     // The last reference: what the device held goes with it.
+@@ -491,6 +511,47 @@ void SyncLights(Device& d) {
+   }
+ }
+ 
++StateBlock CaptureStateBlockOf(const Device& d) {
++  StateBlock sb;
++  sb.ff = d.ff;
++  for (int i = 0; i < 8; i++) {
++    sb.textures[i] = d.textures[i];
++    if (sb.textures[i]) com::AddRef(sb.textures[i]);
++  }
++  sb.transforms = d.transforms;
++  sb.viewport = d.viewport;
++  sb.material = d.material;
++  sb.lights = d.lights;
++  sb.light_on = d.light_on;
++  std::memcpy(sb.clip_planes, d.clip_planes, sizeof sb.clip_planes);
++  return sb;
++}
++
++void ReleaseStateBlockTextures(StateBlock& sb) {
++  for (uint32_t& t : sb.textures) {
++    if (t) com::Release(t);
++    t = 0;
++  }
++}
++
++void ApplyStateBlockTo(Device& d, const StateBlock& sb) {
++  for (int i = 0; i < 8; i++) {
++    if (sb.textures[i] != d.textures[i]) {
++      if (sb.textures[i]) com::AddRef(sb.textures[i]);
++      if (d.textures[i]) com::Release(d.textures[i]);
++      d.textures[i] = sb.textures[i];
++    }
++  }
++  d.ff = sb.ff;
++  d.transforms = sb.transforms;
++  d.viewport = sb.viewport;
++  d.material = sb.material;
++  d.lights = sb.lights;
++  d.light_on = sb.light_on;
++  std::memcpy(d.clip_planes, sb.clip_planes, sizeof sb.clip_planes);
++  SyncLights(d);
++}
++
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetLight", D3DD7_SetLight, 3) {
+   Device* d = Dev(c);
+   const guest::D3DLIGHT7& l = *G<guest::D3DLIGHT7>(Arg(c, 2));
+@@ -574,6 +635,56 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
+   return D3D_OK;
+ }
+ 
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::BeginStateBlock", D3DD7_BeginStateBlock, 1) {
++  Device* d = Dev(c);
++  d->recording_state_block = true;
++  return D3D_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::EndStateBlock", D3DD7_EndStateBlock, 2) {
++  Device* d = Dev(c);
++  if (!d->recording_state_block) return D3DERR_INVALIDCALL;
++  d->recording_state_block = false;
++  uint32_t handle = d->next_state_block++;
++  d->state_blocks[handle] = CaptureStateBlockOf(*d);
++  if (Arg(c, 1)) Wr32(Arg(c, 1), handle);
++  return D3D_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ApplyStateBlock", D3DD7_ApplyStateBlock, 2) {
++  Device* d = Dev(c);
++  auto it = d->state_blocks.find(Arg(c, 1));
++  if (it == d->state_blocks.end()) return D3DERR_INVALIDCALL;
++  ApplyStateBlockTo(*d, it->second);
++  return D3D_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::CaptureStateBlock", D3DD7_CaptureStateBlock, 2) {
++  Device* d = Dev(c);
++  auto it = d->state_blocks.find(Arg(c, 1));
++  if (it == d->state_blocks.end()) return D3DERR_INVALIDCALL;
++  ReleaseStateBlockTextures(it->second);
++  it->second = CaptureStateBlockOf(*d);
++  return D3D_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::DeleteStateBlock", D3DD7_DeleteStateBlock, 2) {
++  Device* d = Dev(c);
++  auto it = d->state_blocks.find(Arg(c, 1));
++  if (it == d->state_blocks.end()) return D3DERR_INVALIDCALL;
++  ReleaseStateBlockTextures(it->second);
++  d->state_blocks.erase(it);
++  return D3D_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::CreateStateBlock", D3DD7_CreateStateBlock, 3) {
++  Device* d = Dev(c);
++  uint32_t handle = d->next_state_block++;
++  d->state_blocks[handle] = CaptureStateBlockOf(*d);
++  if (Arg(c, 2)) Wr32(Arg(c, 2), handle);
++  return D3D_OK;
++}
++
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
+   Wr32(Arg(c, 1), 1);
+   return D3D_OK;
+diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
+index 34266a6..9416bd7 100644
+--- a/platforms/win32/src/win32/ddraw.cpp
++++ b/platforms/win32/src/win32/ddraw.cpp
+@@ -43,7 +43,10 @@ using guest::DDSURFACEDESC2;
+ namespace {
+ 
+ constexpr guest::GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
++constexpr guest::GUID kIID_IDirectDraw2 = {0xB3A6F3E0, 0x2B43, 0x11CF, {0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56}};
+ constexpr guest::GUID kIID_IDirectDrawSurface7 = {0x06675a80, 0x3b9b, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
++constexpr guest::GUID kIID_IDirectDrawSurface3 = {0xDA044E00, 0x69B2, 0x11D0, {0xA1, 0xD5, 0x00, 0xAA, 0x00, 0xB8, 0xDF, 0xBB}};
++constexpr guest::GUID kIID_IDirectDrawSurface4 = {0x0B2B8630, 0xAD35, 0x11D0, {0x8E, 0xA6, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B}};
+ constexpr guest::GUID kIID_IDirectDrawGammaControl = {0x69C11C3E, 0xB46B, 0x11D1, {0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E}};
+ 
+ // GameConfig::video_memory_mb, with 8 MB in use (the primary surface).
+@@ -312,7 +315,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
+     w = PrimaryWidth();
+     h = PrimaryHeight();
+     fmt = PrimaryFormat();
+-    Gfx();
++    // The game may create the primary before its window exists (DDSCL_NORMAL
++    // with a null hwnd, as Evil Islands does at startup); Gfx() is created on
++    // the first present/blit once the window is there.
+     auto prim = NewSurface(Surface::Kind::Primary, w, h, fmt,
+                            caps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM |
+                                DDSCAPS_FRONTBUFFER,
+@@ -616,6 +621,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
+   return DD_OK;
+ }
+ 
++// DirectDrawCreate(guid, &ddraw, outer): the old entry point; the game
++// checks for DirectX 7 by resolving it (it then calls DirectDrawCreateEx
++// or uses the returned IDirectDraw7).
++HLE("ddraw.dll", DirectDrawCreate, 3) {
++  uint32_t guid = Arg(c, 0), out = Arg(c, 1);
++  if (guid > 2 && Rd32(guid)) {
++    Wr32(out, 0);
++    return DDERR_INVALIDPARAMS;
++  }
++  auto dd = std::make_shared<DirectDraw>();
++  Wr32(out, com::Publish(dd, DirectDrawVtable()));
++  return DD_OK;
++}
++
+ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+   uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
+   if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
+@@ -632,7 +651,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+ 
+ HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
+   uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
+-  if (com::GuidEq(iid, kIID_IDirectDraw7)) {
++  if (com::GuidEq(iid, kIID_IDirectDraw7) || com::GuidEq(iid, kIID_IDirectDraw2)) {
++    // IDirectDraw2's vtable is a prefix of IDirectDraw7's, so the same
++    // object serves both.
+     com::AddRef(self);
+     Wr32(out, self);
+     return DD_OK;
+@@ -802,7 +823,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
+ 
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::QueryInterface", DDS7_QueryInterface, 3) {
+   uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
+-  if (com::GuidEq(iid, kIID_IDirectDrawSurface7)) {
++  if (com::GuidEq(iid, kIID_IDirectDrawSurface7) ||
++      com::GuidEq(iid, kIID_IDirectDrawSurface4) ||
++      com::GuidEq(iid, kIID_IDirectDrawSurface3)) {
++    // The older IDirectDrawSurface vtables are prefixes of the 7 one.
+     com::AddRef(self);
+     Wr32(out, self);
+     return DD_OK;
+@@ -1015,8 +1039,38 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+   return DDERR_NOCOLORKEY;
+ }
+ 
++// The game takes a GDI DC of a surface for its text drawing; SwARc's GDI
++// calls are state-less, so a stable pseudo handle is enough.
++HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetDC", DDS7_GetDC, 2) {
++  Self(c);
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0x00E00040u);
++  return DD_OK;
++}
++
++HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::ReleaseDC", DDS7_ReleaseDC, 2) {
++  Self(c);
++  return DD_OK;
++}
++
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::IsLost", DDS7_IsLost, 1) { return DD_OK; }
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Restore", DDS7_Restore, 1) { return DD_OK; }
++// IDirect3DDevice7::Load(dst_surface, dst_point, src_surface, src_rect,
++// flags): a surface copy through the device.
++HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Load", D3DD7_Load, 6) {
++  Surface* dst = com::As<Surface>(Arg(c, 1));
++  Surface* src = com::As<Surface>(Arg(c, 3));
++  if (!dst || !src) return DDERR_INVALIDPARAMS;
++  guest::RECT sr = Arg(c, 4) ? *G<guest::RECT>(Arg(c, 4)) : FullRect(*src);
++  int dw = sr.right - sr.left, dh = sr.bottom - sr.top;
++  int dx = 0, dy = 0;
++  if (Arg(c, 2)) {
++    dx = int32_t(Rd32(Arg(c, 2)));
++    dy = int32_t(Rd32(Arg(c, 2) + 4));
++  }
++  guest::RECT dr{dx, dy, dx + dw, dy + dh};
++  return BltImpl(*dst, dr, src, sr, false, 0, false, false, 0);
++}
++
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::PageLock", DDS7_PageLock, 2) { return DD_OK; }
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::PageUnlock", DDS7_PageUnlock, 2) { return DD_OK; }
+ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetBltStatus", DDS7_GetBltStatus, 2) { return DD_OK; }
+diff --git a/platforms/win32/src/win32/dinput.cpp b/platforms/win32/src/win32/dinput.cpp
+new file mode 100644
+index 0000000..4ac2dfa
+--- /dev/null
++++ b/platforms/win32/src/win32/dinput.cpp
+@@ -0,0 +1,510 @@
++// dinput: the old DirectInput (DirectX 7) entry point DirectInputCreateEx,
++// IDirectInput7A and IDirectInputDevice7A for the system keyboard and mouse.
++// Same implementation as dinput8; the old vtables are a prefix of the 8 ones.
++//
++// Input comes from the event pump's raw input (input_state.h): the
++// keyboard by DIK code, the mouse in mickeys. Each acquired device keeps
++// its own state and, with DIPROP_BUFFERSIZE set, a buffer of events.
++// Game controllers are not enumerated: games that read pads through
++// XInput find them there.
++
++#include <SDL3/SDL.h>
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <mutex>
++#include <set>
++
++#include "runtime/log.h"
++#include "win32/com.h"
++#include "win32/hle.h"
++#include "win32/input_state.h"
++#include "win32/kernel32_state.h"
++#include "win32/user32_window.h"
++#include "win32/xinput.h"
++
++namespace recomp::hle {
++namespace {
++
++using guest::GUID;
++
++constexpr GUID kGUID_SysMouse = {0x6F1D2B60, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
++constexpr GUID kGUID_SysKeyboard = {0x6F1D2B61, 0xD5A0, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
++constexpr GUID kIID_IUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
++constexpr GUID kIID_IDirectInput7A = {0xBF798030, 0x483A, 0x4DA2, {0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00}};
++constexpr GUID kIID_IDirectInputDevice7A = {0x54D41080, 0xDC15, 0x4833, {0xA4, 0x1B, 0x74, 0x8F, 0x73, 0xA3, 0x81, 0x79}};
++
++constexpr uint32_t DI_OK = 0;
++constexpr uint32_t DI_BUFFEROVERFLOW = 1;
++constexpr uint32_t DI_NOEFFECT = 1;
++constexpr uint32_t DIERR_INVALIDPARAM = 0x80070057;
++constexpr uint32_t DIERR_NOINTERFACE = 0x80004002;
++constexpr uint32_t DIERR_UNSUPPORTED = 0x80004001;
++constexpr uint32_t DIERR_DEVICENOTREG = 0x80040154;
++constexpr uint32_t DIERR_NOTACQUIRED = 0x8007000C;
++constexpr uint32_t DIERR_ACQUIRED = 0x800700AA;
++
++// Device classes (EnumDevices) and types.
++constexpr uint32_t DI8DEVCLASS_ALL = 0, DI8DEVCLASS_DEVICE = 1,
++                   DI8DEVCLASS_POINTER = 2, DI8DEVCLASS_KEYBOARD = 3,
++                   DI8DEVCLASS_GAMECTRL = 4;
++constexpr uint32_t DI8DEVTYPE_MOUSE = 0x12, DI8DEVTYPE_KEYBOARD = 0x13,
++                   DI8DEVTYPE_GAMEPAD = 0x15;
++constexpr uint32_t kMouseType = DI8DEVTYPE_MOUSE | (2 << 8);        // traditional
++constexpr uint32_t kKeyboardType = DI8DEVTYPE_KEYBOARD | (4 << 8);  // PC enhanced
++constexpr uint32_t kGamepadType = DI8DEVTYPE_GAMEPAD | (2 << 8) | 0x10000;  // standard, HID
++
++constexpr uint32_t DISCL_EXCLUSIVE = 0x1;
++constexpr uint32_t DIGDD_PEEK = 0x1;
++constexpr uint32_t DIPROP_BUFFERSIZE = 1, DIPROP_AXISMODE = 2;
++constexpr uint32_t DIPROPAXISMODE_ABS = 0;
++constexpr uint32_t DIDC_ATTACHED = 0x1;
++
++// Mouse data offsets (DIMOUSESTATE / DIMOUSESTATE2).
++constexpr uint32_t DIMOFS_X = 0, DIMOFS_Y = 4, DIMOFS_Z = 8, DIMOFS_BUTTON0 = 12;
++
++struct DIDEVCAPS {
++  uint32_t dwSize, dwFlags, dwDevType, dwAxes, dwButtons, dwPOVs,
++      dwFFSamplePeriod, dwFFMinTimeResolution, dwFirmwareRevision,
++      dwHardwareRevision, dwFFDriverVersion;
++};
++static_assert(sizeof(DIDEVCAPS) == 44);
++
++struct DIDEVICEINSTANCEA {
++  uint32_t dwSize;
++  GUID guidInstance, guidProduct;
++  uint32_t dwDevType;
++  char tszInstanceName[260], tszProductName[260];
++  GUID guidFFDriver;
++  uint16_t wUsagePage, wUsage;
++};
++static_assert(sizeof(DIDEVICEINSTANCEA) == 580);
++
++// DIDEVICEOBJECTDATA; DirectX 3 apps pass the 16-byte form without uAppData.
++struct DIDEVICEOBJECTDATA {
++  uint32_t dwOfs, dwData, dwTimeStamp, dwSequence, uAppData;
++};
++
++struct Direct8 : com::Object {};
++
++struct InputDevice : com::Object {
++  bool keyboard = false;
++  uint32_t data_size = 0;  // the data format's state size; 0 = not set
++  uint32_t coop = 0;
++  uint32_t hwnd = 0;
++  bool acquired = false;
++  bool grabbed = false;  // exclusive mouse: host pointer in relative mode
++  uint32_t buffer_size = 0;
++  bool overflow = false;
++  std::deque<DIDEVICEOBJECTDATA> buffer;
++  // Mouse: absolute position (DIPROPAXISMODE_ABS) or motion since the last
++  // GetDeviceState, wheel, buttons.
++  bool absolute = false;
++  int32_t axis[3] = {};
++  uint8_t buttons[8] = {};
++  // Keyboard: DIK state.
++  uint8_t keys[256] = {};
++  ~InputDevice() override;
++};
++
++std::mutex g_mu;
++std::set<InputDevice*> g_acquired;  // devices that get raw input
++uint32_t g_sequence = 0;
++
++void Record(InputDevice& d, uint32_t ofs, uint32_t data, uint32_t time) {
++  if (!d.buffer_size) return;
++  if (d.buffer.size() >= d.buffer_size) {
++    d.buffer.pop_front();
++    d.overflow = true;
++  }
++  d.buffer.push_back({ofs, data, time, ++g_sequence, 0});
++}
++
++void OnRawInput(const RawInput& in) {
++  std::lock_guard<std::mutex> l(g_mu);
++  for (InputDevice* d : g_acquired) {
++    if (d->keyboard) {
++      if (in.kind != RawInput::Key) continue;
++      uint8_t v = in.value ? 0x80 : 0;
++      if (d->keys[in.code] == v) continue;
++      d->keys[in.code] = v;
++      Record(*d, in.code, v, in.time_ms);
++      continue;
++    }
++    switch (in.kind) {
++      case RawInput::MouseX:
++      case RawInput::MouseY:
++      case RawInput::Wheel: {
++        int a = in.kind == RawInput::MouseX ? 0 : in.kind == RawInput::MouseY ? 1 : 2;
++        d->axis[a] += in.value;
++        // Buffered axis data is the motion (relative) or the position.
++        uint32_t data = uint32_t(d->absolute ? d->axis[a] : in.value);
++        Record(*d, a == 0 ? DIMOFS_X : a == 1 ? DIMOFS_Y : DIMOFS_Z, data, in.time_ms);
++        break;
++      }
++      case RawInput::MouseButton:
++        if (in.code < 8) {
++          d->buttons[in.code] = in.value ? 0x80 : 0;
++          Record(*d, DIMOFS_BUTTON0 + in.code, d->buttons[in.code], in.time_ms);
++        }
++        break;
++      default:
++        break;
++    }
++  }
++}
++
++// The exclusive mouse hides the pointer and reports motion without
++// bounds, as on Windows: SDL's relative mode on the device's window.
++void Grab(InputDevice& d, bool on) {
++  if (d.grabbed == on || d.keyboard || !(d.coop & DISCL_EXCLUSIVE) || Background())
++    return;
++  if (SDL_Window* w = SdlWindowFor(d.hwnd)) SDL_SetWindowRelativeMouseMode(w, on);
++  d.grabbed = on;
++}
++
++void Unacquire(InputDevice& d) {
++  {
++    std::lock_guard<std::mutex> l(g_mu);
++    g_acquired.erase(&d);
++  }
++  if (d.acquired) Grab(d, false);
++  d.acquired = false;
++}
++
++InputDevice::~InputDevice() { Unacquire(*this); }
++
++uint32_t DirectInputVtable() {
++  return com::Vtable("dinput.dll", "IDirectInput7A",
++                     {"QueryInterface", "AddRef", "Release", "CreateDevice",
++                      "EnumDevices", "GetDeviceStatus", "RunControlPanel",
++                      "Initialize", "FindDevice", "CreateDeviceEx"});
++}
++
++uint32_t DeviceVtable() {
++  return com::Vtable(
++      "dinput.dll", "IDirectInputDevice7A",
++      {"QueryInterface", "AddRef", "Release", "GetCapabilities", "EnumObjects",
++       "GetProperty", "SetProperty", "Acquire", "Unacquire", "GetDeviceState",
++       "GetDeviceData", "SetDataFormat", "SetEventNotification",
++       "SetCooperativeLevel", "GetObjectInfo", "GetDeviceInfo",
++       "RunControlPanel", "Initialize", "CreateEffect", "EnumEffects",
++       "GetEffectInfo", "GetForceFeedbackState", "SendForceFeedbackCommand",
++       "EnumCreatedEffectObjects", "Escape", "Poll", "SendDeviceData",
++       "EnumEffectsInFile", "WriteEffectToFile", "BuildActionMap",
++       "SetActionMap", "GetImageInfo"});
++}
++
++InputDevice* Dev(Ctx& c) {
++  InputDevice* d = com::As<InputDevice>(Arg(c, 0));
++  if (!d) FatalF("IDirectInputDevice7A call on unknown object %08X", uint32_t(Arg(c, 0)));
++  return d;
++}
++
++void FillInstance(DIDEVICEINSTANCEA* di, bool keyboard) {
++  std::memset(di, 0, sizeof *di);
++  di->dwSize = sizeof *di;
++  di->guidInstance = di->guidProduct = keyboard ? kGUID_SysKeyboard : kGUID_SysMouse;
++  di->dwDevType = keyboard ? kKeyboardType : kMouseType;
++  std::snprintf(di->tszInstanceName, sizeof di->tszInstanceName, keyboard ? "Keyboard" : "Mouse");
++  std::snprintf(di->tszProductName, sizeof di->tszProductName, keyboard ? "Keyboard" : "Mouse");
++  di->wUsagePage = 1;              // generic desktop
++  di->wUsage = keyboard ? 6 : 2;   // keyboard / mouse
++}
++
++void FillPadInstance(DIDEVICEINSTANCEA* di, const XInputPad& pad) {
++  std::memset(di, 0, sizeof *di);
++  di->dwSize = sizeof *di;
++  di->guidInstance = {0x9A6F1D20 + pad.index, 0xD5A0, 0x11CF, {'X', 'I', 'N', 'P', 'U', 'T', 0, 0}};
++  di->guidProduct = {pad.vid | uint32_t(pad.pid) << 16, 0, 0, {0, 0, 'P', 'I', 'D', 'V', 'I', 'D'}};
++  di->dwDevType = kGamepadType;
++  std::snprintf(di->tszInstanceName, sizeof di->tszInstanceName, "%s", pad.name.c_str());
++  std::snprintf(di->tszProductName, sizeof di->tszProductName, "%s", pad.name.c_str());
++  di->wUsagePage = 1;  // generic desktop
++  di->wUsage = 5;      // game pad
++}
++
++uint32_t QueryInterfaceFor(Ctx& c, const GUID& iid) {
++  // The game asks for one of the IDirectInput/IDirectInputDevice versions
++  // whose vtable is a prefix of the 7A one; all resolve to this object.
++  guest::GUID g = com::ReadGuid(Arg(c, 1));
++  if (com::GuidEq(Arg(c, 1), iid) || com::GuidEq(Arg(c, 1), kIID_IUnknown) ||
++      (g.Data1 != 0)) {
++    RECOMP_TRACE("  QueryInterface {%08X-...} -> this\n", g.Data1);
++    com::AddRef(Arg(c, 0));
++    Wr32(Arg(c, 2), Arg(c, 0));
++    return DI_OK;
++  }
++  Wr32(Arg(c, 2), 0);
++  return DIERR_NOINTERFACE;
++}
++
++// (hinst, dwVersion, riidltf, ppvOut, punkOuter)
++// DirectInputCreateA(hinst, dwVersion, ppvOut, punkOuter): the DirectX 3
++// entry point the game resolves first.
++HLE("dinput.dll", DirectInputCreateA, 4) {
++  uint32_t out = Arg(c, 2);
++  RECOMP_TRACE("  DirectInputCreateA version %X\n", uint32_t(Arg(c, 1)));
++  Wr32(out, com::Publish(std::make_shared<Direct8>(), DirectInputVtable()));
++  return DI_OK;
++}
++
++HLE("dinput.dll", DirectInputCreateEx, 5) {
++  uint32_t out = Arg(c, 3);
++  guest::GUID g = com::ReadGuid(Arg(c, 2));
++  RECOMP_TRACE("  DirectInputCreateEx version %X iid {%08X-...}\n",
++              uint32_t(Arg(c, 1)), g.Data1);
++  Wr32(out, com::Publish(std::make_shared<Direct8>(), DirectInputVtable()));
++  return DI_OK;
++}
++
++// ---- IDirectInput7A ----------------------------------------------------------------
++
++HLE_NAMED("dinput.dll", "IDirectInput7A::QueryInterface", DI8_QueryInterface, 3) {
++  return QueryInterfaceFor(c, kIID_IDirectInput7A);
++}
++HLE_NAMED("dinput.dll", "IDirectInput7A::AddRef", DI8_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
++HLE_NAMED("dinput.dll", "IDirectInput7A::Release", DI8_Release, 1) { return com::Release(Arg(c, 0)); }
++
++uint32_t CreateDeviceCommon(Ctx& c, uint32_t out, bool keyboard) {
++  auto d = std::make_shared<InputDevice>();
++  d->keyboard = keyboard;
++  Wr32(out, com::Publish(d, DeviceVtable()));
++  SetRawInputSink(&OnRawInput);
++  return DI_OK;
++}
++
++// (rguid, lplpDirectInputDevice, pUnkOuter)
++HLE_NAMED("dinput.dll", "IDirectInput7A::CreateDevice", DI8_CreateDevice, 4) {
++  uint32_t out = Arg(c, 2);
++  bool keyboard = com::GuidEq(Arg(c, 1), kGUID_SysKeyboard);
++  if (!keyboard && !com::GuidEq(Arg(c, 1), kGUID_SysMouse)) {
++    Wr32(out, 0);
++    return DIERR_DEVICENOTREG;
++  }
++  return CreateDeviceCommon(c, out, keyboard);
++}
++
++// (rguid, riid, lplpDirectInputDevice, pUnkOuter): DirectInput 7's
++// interface-negotiating CreateDevice.
++HLE_NAMED("dinput.dll", "IDirectInput7A::CreateDeviceEx", DI8_CreateDeviceEx, 5) {
++  uint32_t out = Arg(c, 3);
++  bool keyboard = com::GuidEq(Arg(c, 1), kGUID_SysKeyboard);
++  if (!keyboard && !com::GuidEq(Arg(c, 1), kGUID_SysMouse)) {
++    Wr32(out, 0);
++    return DIERR_DEVICENOTREG;
++  }
++  return CreateDeviceCommon(c, out, keyboard);
++}
++
++HLE_NAMED("dinput.dll", "IDirectInput7A::RunControlPanel", DI8_RunControlPanel, 3) {
++  return DI_OK;
++}
++
++HLE_NAMED("dinput.dll", "IDirectInput7A::Initialize", DI8_Initialize, 3) {
++  return DI_OK;
++}
++
++HLE_NAMED("dinput.dll", "IDirectInput7A::FindDevice", DI8_FindDevice, 4) {
++  return DIERR_DEVICENOTREG;
++}
++
++// (dwDevType, lpCallback, pvRef, dwFlags): the keyboard, the mouse and the
++// XInput pads.
++HLE_NAMED("dinput.dll", "IDirectInput7A::EnumDevices", DI8_EnumDevices, 5) {
++  uint32_t type = Arg(c, 1), cb = Arg(c, 2), ref = Arg(c, 3);
++  uint32_t cls = type & 0xFF;
++  bool mouse = cls == DI8DEVCLASS_ALL || cls == DI8DEVCLASS_POINTER || cls == DI8DEVTYPE_MOUSE;
++  bool keyboard = cls == DI8DEVCLASS_ALL || cls == DI8DEVCLASS_KEYBOARD || cls == DI8DEVTYPE_KEYBOARD;
++  bool pads = cls == DI8DEVCLASS_ALL || cls == DI8DEVCLASS_GAMECTRL || cls == DI8DEVTYPE_GAMEPAD;
++  if (cls != DI8DEVCLASS_ALL && cls != DI8DEVCLASS_DEVICE && cls != DI8DEVCLASS_POINTER &&
++      cls != DI8DEVCLASS_KEYBOARD && cls != DI8DEVCLASS_GAMECTRL && cls < 0x11)
++    return DIERR_INVALIDPARAM;
++  uint32_t inst = HeapAllocProcess(sizeof(DIDEVICEINSTANCEA), true);
++  auto* di = reinterpret_cast<DIDEVICEINSTANCEA*>(GPtr(inst));
++  bool more = true;
++  for (bool kb : {true, false}) {
++    if (!more || (kb ? !keyboard : !mouse)) continue;
++    FillInstance(di, kb);
++    more = CallGuest(c, cb, {inst, ref});  // 0 = DIENUM_STOP
++  }
++  if (pads)
++    for (const XInputPad& pad : XInputPads()) {
++      if (!more) break;
++      FillPadInstance(di, pad);
++      more = CallGuest(c, cb, {inst, ref});
++    }
++  HeapFreeProcess(inst);
++  return DI_OK;
++}
++
++HLE_NAMED("dinput.dll", "IDirectInput7A::GetDeviceStatus", DI8_GetDeviceStatus, 2) {
++  return com::GuidEq(Arg(c, 1), kGUID_SysKeyboard) || com::GuidEq(Arg(c, 1), kGUID_SysMouse)
++             ? DI_OK
++             : DIERR_DEVICENOTREG;
++}
++
++// ---- IDirectInputDevice7A ----------------------------------------------------------
++
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::QueryInterface", DID8_QueryInterface, 3) {
++  return QueryInterfaceFor(c, kIID_IDirectInputDevice7A);
++}
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::AddRef", DID8_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::Release", DID8_Release, 1) { return com::Release(Arg(c, 0)); }
++
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::GetCapabilities", DID8_GetCapabilities, 2) {
++  InputDevice* d = Dev(c);
++  DIDEVCAPS* caps = reinterpret_cast<DIDEVCAPS*>(GPtr(Arg(c, 1)));
++  if (caps->dwSize != sizeof(DIDEVCAPS)) return DIERR_INVALIDPARAM;
++  std::memset(reinterpret_cast<uint8_t*>(caps) + 4, 0, sizeof *caps - 4);
++  caps->dwFlags = DIDC_ATTACHED;
++  caps->dwDevType = d->keyboard ? kKeyboardType : kMouseType;
++  caps->dwAxes = d->keyboard ? 0 : 3;
++  caps->dwButtons = d->keyboard ? 128 : 5;
++  return DI_OK;
++}
++
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::GetDeviceInfo", DID8_GetDeviceInfo, 2) {
++  InputDevice* d = Dev(c);
++  DIDEVICEINSTANCEA* di = reinterpret_cast<DIDEVICEINSTANCEA*>(GPtr(Arg(c, 1)));
++  if (di->dwSize != sizeof(DIDEVICEINSTANCEA)) return DIERR_INVALIDPARAM;
++  FillInstance(di, d->keyboard);
++  return DI_OK;
++}
++
++// (lpdf): the formats are recognised by their state size: c_dfDIKeyboard
++// (256), c_dfDIMouse (16) and c_dfDIMouse2 (20).
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::SetDataFormat", DID8_SetDataFormat, 2) {
++  InputDevice* d = Dev(c);
++  if (d->acquired) return DIERR_ACQUIRED;
++  uint32_t size = Rd32(Arg(c, 1) + 12);  // DIDATAFORMAT.dwDataSize
++  bool ok = d->keyboard ? size == 256 : (size == 16 || size == 20);
++  if (!ok) FatalF("dinput8: SetDataFormat with a %u-byte %s format", size,
++                  d->keyboard ? "keyboard" : "mouse");
++  d->data_size = size;
++  return DI_OK;
++}
++
++// (hwnd, dwFlags)
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::SetCooperativeLevel", DID8_SetCooperativeLevel, 3) {
++  InputDevice* d = Dev(c);
++  d->hwnd = Arg(c, 1);
++  d->coop = Arg(c, 2);
++  return DI_OK;
++}
++
++// (rguidProp, pdiph): DIPROPDWORD for the buffer size and axis mode.
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::SetProperty", DID8_SetProperty, 3) {
++  InputDevice* d = Dev(c);
++  uint32_t prop = Arg(c, 1), ph = Arg(c, 2);
++  uint32_t value = Rd32(ph + 16);  // DIPROPDWORD.dwData
++  switch (prop) {
++    case DIPROP_BUFFERSIZE: {
++      std::lock_guard<std::mutex> l(g_mu);
++      d->buffer_size = value;
++      while (d->buffer.size() > value) d->buffer.pop_front();
++      return DI_OK;
++    }
++    case DIPROP_AXISMODE:
++      if (d->keyboard) return DIERR_UNSUPPORTED;
++      d->absolute = value == DIPROPAXISMODE_ABS;
++      return DI_OK;
++    default:
++      RECOMP_TRACE("  SetProperty %X: unsupported\n", prop);
++      return DIERR_UNSUPPORTED;
++  }
++}
++
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::GetProperty", DID8_GetProperty, 3) {
++  InputDevice* d = Dev(c);
++  uint32_t prop = Arg(c, 1), ph = Arg(c, 2);
++  switch (prop) {
++    case DIPROP_BUFFERSIZE:
++      Wr32(ph + 16, d->buffer_size);
++      return DI_OK;
++    case DIPROP_AXISMODE:
++      if (d->keyboard) return DIERR_UNSUPPORTED;
++      Wr32(ph + 16, d->absolute ? 0 : 1);
++      return DI_OK;
++    default:
++      RECOMP_TRACE("  GetProperty %X: unsupported\n", prop);
++      return DIERR_UNSUPPORTED;
++  }
++}
++
++// Acquiring starts from the current state: the keys that are down now,
++// a mouse at rest (relative mode) or where it was left (absolute mode).
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::Acquire", DID8_Acquire, 1) {
++  InputDevice* d = Dev(c);
++  if (!d->data_size) return DIERR_INVALIDPARAM;
++  if (d->acquired) return DI_NOEFFECT;
++  {
++    std::lock_guard<std::mutex> l(g_mu);
++    if (d->keyboard) {
++      std::memset(d->keys, 0, sizeof d->keys);
++      for (int vk = 1; vk < 256; vk++) {
++        if (!g_key_down[vk]) continue;
++        bool ext;
++        uint8_t sc = ScanCodeForVk(uint8_t(vk), &ext);
++        if (sc) d->keys[sc | (ext ? 0x80 : 0)] = 0x80;
++      }
++    }
++    g_acquired.insert(d);
++  }
++  d->acquired = true;
++  Grab(*d, true);
++  return DI_OK;
++}
++
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::Unacquire", DID8_Unacquire, 1) {
++  InputDevice* d = Dev(c);
++  if (!d->acquired) return DI_NOEFFECT;
++  Unacquire(*d);
++  return DI_OK;
++}
++
++// Devices with input of their own are not polled.
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::Poll", DID8_Poll, 1) {
++  return Dev(c)->acquired ? DI_NOEFFECT : DIERR_NOTACQUIRED;
++}
++
++// (cbData, lpvData)
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::GetDeviceState", DID8_GetDeviceState, 3) {
++  InputDevice* d = Dev(c);
++  uint32_t size = Arg(c, 1), out = Arg(c, 2);
++  if (!d->acquired) return DIERR_NOTACQUIRED;
++  if (size != d->data_size) return DIERR_INVALIDPARAM;
++  std::lock_guard<std::mutex> l(g_mu);
++  if (d->keyboard) {
++    std::memcpy(GPtr(out), d->keys, 256);
++    return DI_OK;
++  }
++  for (int a = 0; a < 3; a++) Wr32(out + 4 * uint32_t(a), uint32_t(d->axis[a]));
++  if (!d->absolute) std::memset(d->axis, 0, sizeof d->axis);
++  std::memcpy(GPtr(out + 12), d->buttons, size - 12);
++  return DI_OK;
++}
++
++// (cbObjectData, rgdod, pdwInOut, dwFlags): the oldest buffered events;
++// a null rgdod flushes them.
++HLE_NAMED("dinput.dll", "IDirectInputDevice7A::GetDeviceData", DID8_GetDeviceData, 5) {
++  InputDevice* d = Dev(c);
++  uint32_t obj_size = Arg(c, 1), out = Arg(c, 2), inout = Arg(c, 3), flags = Arg(c, 4);
++  if (!d->acquired) return DIERR_NOTACQUIRED;
++  if (!d->buffer_size) return DIERR_INVALIDPARAM;  // DIERR_NOTBUFFERED
++  if (obj_size != 16 && obj_size != 20) return DIERR_INVALIDPARAM;
++  std::lock_guard<std::mutex> l(g_mu);
++  uint32_t n = std::min<uint32_t>(Rd32(inout), uint32_t(d->buffer.size()));
++  for (uint32_t i = 0; out && i < n; i++)
++    std::memcpy(GPtr(out + i * obj_size), &d->buffer[i], obj_size);
++  if (!(flags & DIGDD_PEEK)) d->buffer.erase(d->buffer.begin(), d->buffer.begin() + n);
++  Wr32(inout, n);
++  bool overflow = d->overflow;
++  if (!(flags & DIGDD_PEEK)) d->overflow = false;
++  return overflow ? DI_BUFFEROVERFLOW : DI_OK;
++}
++
++}  // namespace
++}  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
+index 1a1132e..cc72ec5 100644
+--- a/platforms/win32/src/win32/gdi32.cpp
++++ b/platforms/win32/src/win32/gdi32.cpp
+@@ -9,6 +9,7 @@
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+ #include "win32/input_state.h"
++#include "win32/kernel32_state.h"
+ 
+ namespace recomp::hle {
+ namespace {
+@@ -86,5 +87,127 @@ HLE("gdi32.dll", GetDIBits, 7) {
+   return 0;
+ }
+ 
++
++// ---- remaining GDI surface the game imports ----------------------------------------
++// SwARc's GDI layer is query-only (the game draws through DirectDraw), so
++// the drawing and region calls keep state-less handles and succeed.
++
++HLE("user32.dll", GetSysColorBrush, 1) {
++  return 0x00E10000u | (Arg(c, 0) & 0xFF);
++}
++
++HLE("gdi32.dll", CreateRectRgn, 4) { return NewGdi(); }
++HLE("gdi32.dll", CreateRectRgnIndirect, 1) { return NewGdi(); }
++HLE("gdi32.dll", CombineRgn, 4) { return 2; }   // SIMPLEREGION
++HLE("gdi32.dll", SetRectRgn, 5) { return 1; }
++HLE("gdi32.dll", SelectClipRgn, 2) { return 2; }
++HLE("gdi32.dll", ExtSelectClipRgn, 3) { return 2; }
++HLE("gdi32.dll", SelectClipPath, 2) { return 1; }
++HLE("gdi32.dll", IntersectClipRect, 5) { return 2; }
++HLE("gdi32.dll", ExcludeClipRect, 5) { return 2; }
++HLE("gdi32.dll", OffsetClipRgn, 3) { return 2; }
++HLE("gdi32.dll", GetClipRgn, 2) { return 0; }  // no clipping region saved
++HLE("gdi32.dll", GetClipBox, 2) { return 2; }
++
++HLE("gdi32.dll", CreatePen, 3) { return NewGdi(); }
++HLE("gdi32.dll", ExtCreatePen, 5) { return NewGdi(); }
++HLE("gdi32.dll", CreatePatternBrush, 1) { return NewGdi(); }
++HLE("gdi32.dll", CreateDIBPatternBrushPt, 2) { return NewGdi(); }
++HLE("gdi32.dll", CreateBitmap, 5) { return NewGdi(); }
++HLE("gdi32.dll", CreatePalette, 1) { return NewGdi(); }
++HLE("gdi32.dll", CreateDIBitmap, 6) { return NewGdi(); }
++HLE("gdi32.dll", CreateDIBSection, 6) {
++  uint32_t bmi = Arg(c, 1);
++  int32_t w = bmi ? int32_t(Rd32(bmi + 4)) : 0;
++  int32_t h = bmi ? int32_t(Rd32(bmi + 8)) : 0;
++  uint16_t bpp = bmi ? Rd16(bmi + 14) : 0;
++  uint32_t stride = ((uint32_t(w) * bpp + 31) / 32) * 4;
++  uint32_t size = stride * uint32_t(h < 0 ? -h : h);
++  uint32_t bits = size ? HeapAllocProcess(size, true) : 0;
++  if (Arg(c, 3)) Wr32(Arg(c, 3), bits);
++  return NewGdi();
++}
++HLE("gdi32.dll", SelectPalette, 3) { return 0x00E00200u; }
++HLE("gdi32.dll", RealizePalette, 1) { return 0; }
++HLE("gdi32.dll", GetSystemPaletteEntries, 4) { return 0; }
++HLE("gdi32.dll", GetObjectA, 3) {
++  uint32_t h = Arg(c, 0), cb = Arg(c, 1), out = Arg(c, 2);
++  if (!h || !out || !cb) return 0;
++  uint32_t n = std::min<uint32_t>(cb, 60);
++  std::memset(GPtr(out), 0, n);
++  return n;
++}
++HLE("gdi32.dll", GetObjectType, 1) { return 0x19; }  // OBJ_PEN
++
++HLE("gdi32.dll", GetMapMode, 1) { return 1; }  // MM_TEXT
++HLE("gdi32.dll", SetMapMode, 2) { return 1; }
++HLE("gdi32.dll", SaveDC, 1) { return 1; }
++HLE("gdi32.dll", RestoreDC, 2) { return 1; }
++HLE("gdi32.dll", GetWindowExtEx, 2) {
++  if (Arg(c, 1)) { Wr32(Arg(c, 1), 1); Wr32(Arg(c, 1) + 4, 1); }
++  return 1;
++}
++HLE("gdi32.dll", GetViewportExtEx, 2) {
++  if (Arg(c, 1)) { Wr32(Arg(c, 1), 1); Wr32(Arg(c, 1) + 4, 1); }
++  return 1;
++}
++HLE("gdi32.dll", GetDCOrgEx, 2) {
++  if (Arg(c, 1)) { Wr32(Arg(c, 1), 0); Wr32(Arg(c, 1) + 4, 0); }
++  return 1;
++}
++HLE("gdi32.dll", GetCurrentPositionEx, 2) {
++  if (Arg(c, 1)) { Wr32(Arg(c, 1), 0); Wr32(Arg(c, 1) + 4, 0); }
++  return 1;
++}
++HLE("gdi32.dll", SetWindowExtEx, 4) { return 1; }
++HLE("gdi32.dll", SetViewportExtEx, 4) { return 1; }
++HLE("gdi32.dll", ScaleWindowExtEx, 6) { return 1; }
++HLE("gdi32.dll", ScaleViewportExtEx, 6) { return 1; }
++HLE("gdi32.dll", SetWindowOrgEx, 4) { return 1; }
++HLE("gdi32.dll", SetViewportOrgEx, 4) { return 1; }
++HLE("gdi32.dll", OffsetWindowOrgEx, 4) { return 1; }
++HLE("gdi32.dll", OffsetViewportOrgEx, 4) { return 1; }
++HLE("gdi32.dll", SetROP2, 2) { return 13; }
++HLE("gdi32.dll", SetPolyFillMode, 2) { return 1; }
++HLE("gdi32.dll", SetStretchBltMode, 2) { return 1; }
++HLE("gdi32.dll", SetArcDirection, 2) { return 1; }
++HLE("gdi32.dll", SetMapperFlags, 2) { return 0; }
++HLE("gdi32.dll", SetTextCharacterExtra, 2) { return 0; }
++HLE("gdi32.dll", SetTextJustification, 3) { return 1; }
++HLE("gdi32.dll", SetTextAlign, 2) { return 0; }
++HLE("gdi32.dll", SetColorAdjustment, 2) { return 1; }
++
++HLE("gdi32.dll", MoveToEx, 4) {
++  if (Arg(c, 3)) { Wr32(Arg(c, 3), 0); Wr32(Arg(c, 3) + 4, 0); }
++  return 1;
++}
++HLE("gdi32.dll", LineTo, 3) { return 1; }
++HLE("gdi32.dll", ArcTo, 9) { return 1; }
++HLE("gdi32.dll", PolylineTo, 3) { return 1; }
++HLE("gdi32.dll", PolyBezierTo, 3) { return 1; }
++HLE("gdi32.dll", PolyDraw, 3) { return 1; }
++HLE("gdi32.dll", PatBlt, 6) { return 1; }
++HLE("gdi32.dll", TextOutA, 5) { return 1; }
++HLE("gdi32.dll", SetPixel, 4) { return 0; }
++HLE("gdi32.dll", SetDIBitsToDevice, 12) { return 0; }
++HLE("gdi32.dll", StretchDIBits, 13) { return 0; }
++HLE("gdi32.dll", PlayMetaFile, 2) { return 1; }
++HLE("gdi32.dll", EnumMetaFile, 4) { return 1; }
++HLE("gdi32.dll", PlayMetaFileRecord, 4) { return 1; }
++HLE("gdi32.dll", Escape, 5) { return 0; }
++HLE("gdi32.dll", RectVisible, 2) { return 1; }
++HLE("gdi32.dll", PtVisible, 3) { return 1; }
++HLE("gdi32.dll", StartDocA, 2) { return 1; }
++HLE("gdi32.dll", GetTextExtentPoint32A, 4) {
++  std::string s = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
++  uint32_t n = uint32_t(Arg(c, 2));
++  if (n < s.size()) s.resize(n);
++  if (Arg(c, 3)) {
++    Wr32(Arg(c, 3), uint32_t(s.size() * 8));
++    Wr32(Arg(c, 3) + 4, 16);
++  }
++  return 1;
++}
++
+ }  // namespace
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
+index b2449dd..1cd659e 100644
+--- a/platforms/win32/src/win32/hle.cpp
++++ b/platforms/win32/src/win32/hle.cpp
+@@ -30,6 +30,7 @@ const std::vector<std::string>& KnownDlls() {
+       "kernel32.dll", "user32.dll",  "gdi32.dll",    "advapi32.dll",
+       "ole32.dll",    "version.dll", "winmm.dll",    "wsock32.dll",
+       "ddraw.dll",    "mss32.dll",   "binkw32.dll",  "dbghelp.dll",
++      "dinput.dll",   "dsound.dll",
+       "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
+   return dlls;
+ }
+diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
+index 125a80d..2fd142a 100644
+--- a/platforms/win32/src/win32/kernel32.cpp
++++ b/platforms/win32/src/win32/kernel32.cpp
+@@ -621,6 +621,26 @@ HLE64("kernel32.dll", LocalFree, 1) {
+   return 0;
+ }
+ 
++HLE("kernel32.dll", LocalAlloc, 2) {
++  return HeapAllocProcess(Arg(c, 1), Arg(c, 0) & 0x40);  // LMEM_ZEROINIT
++}
++HLE("kernel32.dll", LocalReAlloc, 3) {
++  return HeapReAllocProcess(Arg(c, 0), Arg(c, 2));
++}
++HLE("kernel32.dll", GlobalReAlloc, 3) {
++  return HeapReAllocProcess(Arg(c, 0), Arg(c, 2));
++}
++HLE("kernel32.dll", GlobalHandle, 1) { return Arg(c, 0); }
++HLE("kernel32.dll", GlobalFlags, 1) { return 0; }
++
++HLE("kernel32.dll", GetThreadLocale, 0) { return 0x0409; }
++HLE("kernel32.dll", GetProcessVersion, 1) { return 0x00040000; }  // Windows 4.0
++
++HLE("kernel32.dll", FatalAppExitA, 2) {
++  WarnF("FatalAppExitA(%u, %s)\n", uint32_t(Arg(c, 0)), GStr(Arg(c, 1)).c_str());
++  std::exit(1);
++}
++
+ // ---- virtual memory ------------------------------------------------------
+ 
+ Prot ProtFromWin(uint32_t p) {
+diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
+index e5c3fd3..e40d86d 100644
+--- a/platforms/win32/src/win32/kernel32_file.cpp
++++ b/platforms/win32/src/win32/kernel32_file.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <dirent.h>
+ #include <fcntl.h>
++#include <sys/file.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -813,6 +814,72 @@ HLE("kernel32.dll", GetDiskFreeSpaceExA, 4) {
+   return 1;
+ }
+ 
++
++HLE("kernel32.dll", SetFileTime, 4) {
++  int fd = FdOf(Arg(c, 0));
++  if (fd < 0) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  struct stat st;
++  if (fstat(fd, &st) != 0) {
++    SetLastError(ErrnoToWin(errno));
++    return 0;
++  }
++  auto to_ts = [](uint64_t ft, timespec* ts) {
++    uint64_t v = ft >= kFileTimeUnixEpoch ? ft - kFileTimeUnixEpoch : 0;
++    ts->tv_sec = time_t(v / 10000000);
++    ts->tv_nsec = long((v % 10000000) * 100);
++  };
++  struct timespec times[2] = {platform::StatAccessTime(st), platform::StatModifyTime(st)};
++  if (Arg(c, 2)) to_ts(Rd64(Arg(c, 2)), &times[0]);
++  if (Arg(c, 3)) to_ts(Rd64(Arg(c, 3)), &times[1]);
++  if (futimens(fd, times) != 0) {
++    SetLastError(ErrnoToWin(errno));
++    return 0;
++  }
++  return 1;
++}
++
++HLE("kernel32.dll", GetShortPathNameA, 3) {
++  std::string s = GStr(Arg(c, 0));
++  return CopyOut(Arg(c, 1), uint32_t(Arg(c, 2)), s) + 1;
++}
++
++// Byte-range locks: the host has no other process on these guest files, so
++// a whole-file flock stands in for the requested range.
++HLE("kernel32.dll", LockFile, 5) {
++  int fd = FdOf(Arg(c, 0));
++  if (fd < 0) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
++    SetLastError(33 /* ERROR_LOCK_VIOLATION */);
++    return 0;
++  }
++  return 1;
++}
++
++HLE("kernel32.dll", UnlockFile, 5) {
++  int fd = FdOf(Arg(c, 0));
++  if (fd >= 0) flock(fd, LOCK_UN);
++  return 1;
++}
++
++HLE("kernel32.dll", FlushViewOfFile, 2) { return 1; }
++
++HLE("kernel32.dll", GetDiskFreeSpaceA, 5) {
++  const uint32_t bytes_per_sector = 512, sectors_per_cluster = 8;
++  const uint64_t total = 64ull << 30, free = 8ull << 30;
++  const uint64_t cluster = uint64_t(bytes_per_sector) * sectors_per_cluster;
++  if (Arg(c, 1)) Wr32(Arg(c, 1), sectors_per_cluster);
++  if (Arg(c, 2)) Wr32(Arg(c, 2), bytes_per_sector);
++  if (Arg(c, 3)) Wr32(Arg(c, 3), uint32_t(free / cluster));
++  if (Arg(c, 4)) Wr32(Arg(c, 4), uint32_t(total / cluster));
++  return 1;
++}
++
+ }  // namespace
+ }  // namespace hle
+ }  // namespace recomp
+diff --git a/platforms/win32/src/win32/kernel32_misc.cpp b/platforms/win32/src/win32/kernel32_misc.cpp
+index fe5f376..7a8ba28 100644
+--- a/platforms/win32/src/win32/kernel32_misc.cpp
++++ b/platforms/win32/src/win32/kernel32_misc.cpp
+@@ -2,9 +2,16 @@
+ // and ends (console title, FormatMessage, CreateProcess); version.dll
+ // (version resources).
+ 
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
+ #include <cstring>
++#include <strings.h>
+ #include <ctime>
++#include <map>
++#include <mutex>
+ #include <string>
++#include <vector>
+ 
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+@@ -126,6 +133,42 @@ HLE("kernel32.dll", LoadResource, 2) {
+ 
+ HLE("kernel32.dll", LockResource, 1) { return Arg(c, 0); }
+ 
++// LoadStringA(hinst, id, buf, cch): a string from the STRINGTABLE resource.
++HLE("user32.dll", LoadStringA, 4) {
++  if (!IsOwnModule(Arg(c, 0))) return 0;
++  uint32_t id = Arg(c, 1), buf = Arg(c, 2), cap = uint32_t(Arg(c, 3));
++  std::string block = "#" + std::to_string(id / 16 + 1);
++  uint32_t r = FindResourceImpl("STRINGTABLE", block, 0);
++  if (!r) return 0;
++  uint32_t data = g_win32->img.image_base + Rd32(r), size = Rd32(r + 4);
++  if (!data || size < 2) return 0;
++  uint32_t pos = 0;
++  for (uint32_t i = 0; i < id % 16; i++) {
++    if (pos + 2 > size) return 0;
++    pos += 2 + 2 * Rd16(data + pos);
++  }
++  if (pos + 2 > size) return 0;
++  uint32_t len = Rd16(data + pos);
++  uint32_t str = data + pos + 2;
++  if (!cap) {  // cchBufferMax == 0: lpBuffer receives a pointer to the string
++    uint32_t tmp = HeapAllocProcess(2 * (len + 1), true);
++    for (uint32_t i = 0; i < len; i++) Wr16(tmp + 2 * i, Rd16(str + 2 * i));
++    Wr32(buf, tmp);
++    return len;
++  }
++  std::string s;
++  for (uint32_t i = 0; i < len; i++) {
++    uint16_t ch = Rd16(str + 2 * i);
++    bool ok = true;
++    char c = UnicodeToCp1252(ch, &ok);
++    s.push_back(ok ? c : '?');
++  }
++  if (s.size() > cap - 1) s.resize(cap - 1);
++  std::memcpy(GPtr(buf), s.data(), s.size());
++  Wr8(buf + s.size(), 0);
++  return uint32_t(s.size());
++}
++
+ // Enumeration callbacks get either an integer id or a guest string.
+ uint32_t KeyArg(const std::string& key, uint32_t* tmp) {
+   if (key.size() > 1 && key[0] == '#' &&
+@@ -463,5 +506,330 @@ HLE("version.dll", VerQueryValueA, 4) {
+   return 1;
+ }
+ 
++// ---- strings -----------------------------------------------------------------------
++
++HLE64("kernel32.dll", lstrcmpA, 2) {
++  return int32_t(std::strcmp(GStr(Arg(c, 0)).c_str(), GStr(Arg(c, 1)).c_str()));
++}
++
++HLE("kernel32.dll", lstrcmpiA, 2) {
++  std::string a = GStr(Arg(c, 0)), b = GStr(Arg(c, 1));
++  for (auto& ch : a) ch = char(std::tolower(uint8_t(ch)));
++  for (auto& ch : b) ch = char(std::tolower(uint8_t(ch)));
++  return int32_t(a.compare(b));
++}
++
++HLE("kernel32.dll", lstrcpynA, 3) {
++  uint32_t dst = Arg(c, 0);
++  std::string src = GStr(Arg(c, 1));
++  uint32_t n = uint32_t(Arg(c, 2));
++  if (!n) return dst;
++  size_t len = std::min<size_t>(src.size(), n - 1);
++  std::memcpy(GPtr(dst), src.data(), len);
++  Wr8(dst + len, 0);
++  return dst;
++}
++
++HLE("kernel32.dll", lstrcatA, 2) {
++  std::string a = GStr(Arg(c, 0)), b = GStr(Arg(c, 1));
++  PutStr(Arg(c, 0), a + b);
++  return Arg(c, 0);
++}
++
++HLE("kernel32.dll", GetStringTypeExA, 5) {
++  uint32_t type = Arg(c, 1), src = Arg(c, 2), out = Arg(c, 4);
++  int32_t n = int32_t(Arg(c, 3));
++  if (type != kCtCtype1) return 0;
++  if (n < 0) n = int32_t(std::strlen(g_proc->mem.ptr<const char>(src)) + 1);
++  for (int32_t i = 0; i < n; i++)
++    Wr16(out + 2 * i,
++         CharType1(Cp1252ToUnicode(g_proc->mem.read<uint8_t>(src + i))));
++  return 1;
++}
++
++int CompareStrings(const std::u16string& a, const std::u16string& b, uint32_t flags) {
++  const bool ignore_case = flags & 0x1;  // NORM_IGNORECASE
++  size_t n = std::min(a.size(), b.size());
++  for (size_t i = 0; i < n; i++) {
++    char16_t x = a[i], y = b[i];
++    if (ignore_case) {
++      if (x >= 'a' && x <= 'z') x -= 32;
++      if (y >= 'a' && y <= 'z') y -= 32;
++    }
++    if (x != y) return x < y ? 1 : 3;  // CSTR_LESS_THAN / CSTR_GREATER_THAN
++  }
++  return a.size() == b.size() ? 2 : (a.size() < b.size() ? 1 : 3);
++}
++
++HLE("kernel32.dll", CompareStringA, 6) {
++  uint32_t flags = Arg(c, 1);
++  int32_t n1 = int32_t(Arg(c, 3)), n2 = int32_t(Arg(c, 5));
++  std::string s1 = GStr(Arg(c, 2)), s2 = GStr(Arg(c, 4));
++  if (n1 >= 0) s1.resize(std::min<size_t>(n1, s1.size()));
++  if (n2 >= 0) s2.resize(std::min<size_t>(n2, s2.size()));
++  std::u16string a, b;
++  for (unsigned char ch : s1) a.push_back(Cp1252ToUnicode(ch));
++  for (unsigned char ch : s2) b.push_back(Cp1252ToUnicode(ch));
++  return CompareStrings(a, b, flags);
++}
++
++HLE("kernel32.dll", CompareStringW, 6) {
++  uint32_t flags = Arg(c, 1);
++  int32_t n1 = int32_t(Arg(c, 3)), n2 = int32_t(Arg(c, 5));
++  std::u16string a = GWStr(Arg(c, 2)), b = GWStr(Arg(c, 4));
++  if (n1 >= 0) a.resize(std::min<size_t>(n1, a.size()));
++  if (n2 >= 0) b.resize(std::min<size_t>(n2, b.size()));
++  return CompareStrings(a, b, flags);
++}
++
++// ---- atoms -------------------------------------------------------------------------
++// Names are case-insensitive, as on Win32; ids start above the predefined range.
++
++std::mutex g_atom_mu;
++std::map<std::string, uint16_t> g_atoms;
++uint16_t g_next_atom = 0xC000;
++
++HLE("kernel32.dll", GlobalAddAtomA, 1) {
++  std::string name = win32::Upper(GStr(Arg(c, 0)));
++  std::lock_guard<std::mutex> l(g_atom_mu);
++  for (const auto& [k, v] : g_atoms)
++    if (k == name) return v;
++  uint16_t id = g_next_atom++;
++  g_atoms[name] = id;
++  return id;
++}
++
++HLE("kernel32.dll", GlobalFindAtomA, 1) {
++  std::string name = win32::Upper(GStr(Arg(c, 0)));
++  std::lock_guard<std::mutex> l(g_atom_mu);
++  auto it = g_atoms.find(name);
++  return it == g_atoms.end() ? 0 : it->second;
++}
++
++HLE("kernel32.dll", GlobalDeleteAtom, 1) {
++  uint16_t id = uint16_t(Arg(c, 0));
++  std::lock_guard<std::mutex> l(g_atom_mu);
++  for (auto it = g_atoms.begin(); it != g_atoms.end(); ++it)
++    if (it->second == id) {
++      g_atoms.erase(it);
++      break;
++    }
++  return 0;
++}
++
++HLE("kernel32.dll", GlobalGetAtomNameA, 3) {
++  uint16_t id = uint16_t(Arg(c, 0));
++  std::lock_guard<std::mutex> l(g_atom_mu);
++  for (const auto& [name, v] : g_atoms)
++    if (v == id) return PutCounted(Arg(c, 1), uint32_t(Arg(c, 2)), name, false);
++  SetLastError(1418 /* ERROR_ATOM_TABLE_ACCESS_DENIED */);
++  return 0;
++}
++
++// ---- file time conversion ----------------------------------------------------------
++
++HLE("kernel32.dll", LocalFileTimeToFileTime, 2) {
++  uint64_t ft = Rd64(Arg(c, 0));
++  int64_t secs = int64_t(ft - kFileTimeUnixEpoch) / 10000000;
++  time_t t = time_t(secs);
++  std::tm local{};
++  localtime_r(&t, &local);
++  int64_t delta = int64_t(timegm(&local)) - secs;  // local - UTC, seconds
++  Wr64(Arg(c, 1), uint64_t(int64_t(ft) - delta * 10000000));
++  return 1;
++}
++
++// ---- profile (INI) files -----------------------------------------------------------
++// Minimal INI reader/writer for the profile APIs; the game keeps most of
++// its settings in the registry (advapi32), so this covers the few keys it
++// reads from the install's config files.
++
++std::string IniPath(const std::string& guest_file) {
++  if (guest_file.empty()) return HostPath("C:\\Windows\\win.ini");
++  return HostPath(guest_file);
++}
++
++bool IniGet(const std::string& guest_file, const std::string& section,
++            const std::string& key, std::string* out) {
++  std::FILE* f = std::fopen(IniPath(guest_file).c_str(), "rb");
++  if (!f) return false;
++  std::string line, want_sec = "[" + section + "]", want_key = key;
++  bool in_sec = false, found = false;
++  char buf[1024];
++  while (std::fgets(buf, sizeof buf, f)) {
++    line = buf;
++    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
++    while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.erase(line.begin());
++    if (line.empty() || line[0] == ';') continue;
++    if (line.front() == '[') {
++      in_sec = strcasecmp(line.c_str(), want_sec.c_str()) == 0;
++      continue;
++    }
++    if (!in_sec) continue;
++    size_t eq = line.find('=');
++    if (eq == std::string::npos) continue;
++    std::string k = line.substr(0, eq);
++    while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
++    if (strcasecmp(k.c_str(), want_key.c_str()) != 0) continue;
++    std::string v = line.substr(eq + 1);
++    while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
++    if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') ||
++                          (v.front() == '\'' && v.back() == '\''))) v = v.substr(1, v.size() - 2);
++    *out = v;
++    found = true;
++    break;
++  }
++  std::fclose(f);
++  return found;
++}
++
++HLE("kernel32.dll", GetPrivateProfileStringA, 6) {
++  std::string v;
++  bool found = IniGet(GStr(Arg(c, 5)), GStr(Arg(c, 0)), GStr(Arg(c, 1)), &v);
++  if (!found) v = GStr(Arg(c, 2));
++  return PutCounted(Arg(c, 3), uint32_t(Arg(c, 4)), v, false);
++}
++
++HLE("kernel32.dll", GetPrivateProfileIntA, 4) {
++  std::string v;
++  bool found = IniGet(GStr(Arg(c, 3)), GStr(Arg(c, 0)), GStr(Arg(c, 1)), &v);
++  if (!found) return int32_t(Arg(c, 2));
++  return int32_t(std::strtol(v.c_str(), nullptr, 10));
++}
++
++HLE("kernel32.dll", GetPrivateProfileSectionA, 4) {
++  std::FILE* f = std::fopen(IniPath(GStr(Arg(c, 3))).c_str(), "rb");
++  std::string out;
++  if (f) {
++    std::string want = "[" + GStr(Arg(c, 0)) + "]", line;
++    bool in_sec = false;
++    char buf[1024];
++    while (std::fgets(buf, sizeof buf, f)) {
++      line = buf;
++      while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
++      if (line.empty() || line[0] == ';') continue;
++      if (line.front() == '[') {
++        in_sec = strcasecmp(line.c_str(), want.c_str()) == 0;
++        continue;
++      }
++      if (in_sec && line.find('=') != std::string::npos) {
++        out += line;
++        out.push_back('\0');
++      }
++    }
++    std::fclose(f);
++  }
++  out.push_back('\0');
++  uint32_t buf = Arg(c, 1), cap = uint32_t(Arg(c, 2));
++  if (out.size() > cap) out.resize(cap);
++  std::memcpy(GPtr(buf), out.data(), out.size());
++  if (out.size() < cap) Wr8(buf + out.size(), 0);
++  return uint32_t(out.size());
++}
++
++HLE("kernel32.dll", GetPrivateProfileSectionNamesA, 3) {
++  std::FILE* f = std::fopen(IniPath(GStr(Arg(c, 2))).c_str(), "rb");
++  std::string out;
++  if (f) {
++    char buf[1024];
++    while (std::fgets(buf, sizeof buf, f)) {
++      std::string line = buf;
++      while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
++      if (line.size() >= 2 && line.front() == '[' && line.back() == ']') {
++        out += line.substr(1, line.size() - 2);
++        out.push_back('\0');
++      }
++    }
++    std::fclose(f);
++  }
++  out.push_back('\0');
++  uint32_t buf = Arg(c, 0), cap = uint32_t(Arg(c, 1));
++  if (out.size() > cap) out.resize(cap);
++  std::memcpy(GPtr(buf), out.data(), out.size());
++  if (out.size() < cap) Wr8(buf + out.size(), 0);
++  return uint32_t(out.size());
++}
++
++HLE("kernel32.dll", WritePrivateProfileStringA, 4) {
++  // Rewrites the whole file through the per-user overlay; the install is
++  // never modified (HostPath kWrite).
++  std::string guest = GStr(Arg(c, 3));
++  std::string section = GStr(Arg(c, 0)), key = GStr(Arg(c, 1));
++  bool del_key = Arg(c, 2) == 0, del_sec = Arg(c, 2) == 0 && key.empty();
++  std::string value = Arg(c, 2) ? GStr(Arg(c, 2)) : "";
++  std::string path = IniPath(guest);
++  std::string text;
++  if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
++    std::fseek(f, 0, SEEK_END);
++    long n = std::ftell(f);
++    std::fseek(f, 0, SEEK_SET);
++    if (n > 0) {
++      text.resize(size_t(n));
++      if (std::fread(text.data(), 1, size_t(n), f) != size_t(n)) text.clear();
++    }
++    std::fclose(f);
++  }
++  std::vector<std::string> lines;
++  {
++    size_t pos = 0;
++    while (pos < text.size()) {
++      size_t nl = text.find('\n', pos);
++      if (nl == std::string::npos) nl = text.size();
++      std::string l = text.substr(pos, nl - pos);
++      if (!l.empty() && l.back() == '\r') l.pop_back();
++      lines.push_back(l);
++      pos = nl + 1;
++    }
++  }
++  std::vector<std::string> out;
++  bool in_sec = false, found_sec = false, wrote = false;
++  for (const std::string& l : lines) {
++    std::string trimmed = l;
++    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
++    if (!trimmed.empty() && trimmed.front() == '[') {
++      if (in_sec && !wrote && !del_key) {
++        out.push_back(key + "=" + value);
++        wrote = true;
++      }
++      in_sec = strcasecmp(trimmed.c_str(), ("[" + section + "]").c_str()) == 0;
++      if (in_sec) found_sec = true;
++      if (!del_sec || !in_sec) out.push_back(l);
++      continue;
++    }
++    if (in_sec) {
++      if (del_key || del_sec) {
++        size_t eq = trimmed.find('=');
++        std::string k = eq == std::string::npos ? trimmed : trimmed.substr(0, eq);
++        while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
++        if (strcasecmp(k.c_str(), key.c_str()) == 0) continue;
++      } else {
++        size_t eq = trimmed.find('=');
++        std::string k = eq == std::string::npos ? trimmed : trimmed.substr(0, eq);
++        while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
++        if (strcasecmp(k.c_str(), key.c_str()) == 0) {
++          if (!wrote) out.push_back(key + "=" + value);
++          wrote = true;
++          continue;
++        }
++      }
++    }
++    out.push_back(l);
++  }
++  if (!del_sec && !wrote && !found_sec) {
++    if (!out.empty() && !out.back().empty()) out.push_back("");
++    out.push_back("[" + section + "]");
++    out.push_back(key + "=" + value);
++  } else if (!del_sec && !wrote && key.size() && !del_key) {
++    out.push_back(key + "=" + value);
++  }
++  std::string data;
++  for (const std::string& l : out) data += l + "\r\n";
++  std::FILE* f = std::fopen(path.c_str(), "wb");
++  if (!f) return 0;
++  std::fwrite(data.data(), 1, data.size(), f);
++  std::fclose(f);
++  return 1;
++}
++
+ }  // namespace
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/mss32.cpp b/platforms/win32/src/win32/mss32.cpp
+index d09f448..ba07c52 100644
+--- a/platforms/win32/src/win32/mss32.cpp
++++ b/platforms/win32/src/win32/mss32.cpp
+@@ -83,6 +83,7 @@ struct Sample {
+   int bytes_per_frame = 0;  // of the loaded WAV
+   int64_t length = 0;       // frames
+   uint32_t eos_cb = 0;
++  uint32_t user_data[32] = {};
+   uint32_t seq = 0;   // bumped whenever an old end-of-sample event goes stale
+   float vol = 1.0f, pan = 0.5f;  // Miles 6.5 levels (S32 APIs map to them)
+   float dry = 1.0f, wet = 0.0f;  // digital master reverb levels
+@@ -119,6 +120,12 @@ struct Timer {
+   Clock::time_point next;
+ };
+ 
++struct Sequence {
++  uint32_t cb = 0;
++  uint32_t user_data[32] = {};
++  bool playing = false;
++};
++
+ struct State {
+   // Guarded by the mixer lock (one lock for Miles state and voices).
+   std::map<uint32_t, uint32_t> prefs;
+@@ -134,6 +141,7 @@ struct State {
+   std::map<uint32_t, std::unique_ptr<Stream>> streams;
+   std::vector<uint32_t> free_blocks;  // guest handle blocks to reuse
+   std::map<uint32_t, Timer> timers;   // by HTIMER
++  std::map<uint32_t, Sequence> sequences;
+   uint32_t next_timer = 1;  // 0 reads as "no timer" to the game
+   bool service_started = false;
+   uint32_t provider_names[kProviderCount] = {};
+@@ -1901,6 +1909,195 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
+   return 1;
+ }
+ 
++// ---- legacy Miles (waveOut / sequence) entry points ----------------------------------
++
++HLE_NAMED("mss32.dll", "_AIL_waveOutOpen@16", AIL_waveOutOpen, 4) {
++  uint32_t rate = Arg(c, 3) ? Rd32(Arg(c, 3) + 4) : 44100;
++  {
++    std::lock_guard<std::mutex> l(Mu());
++    if (S().driver) {
++      if (Arg(c, 0)) Wr32(Arg(c, 0), S().driver);
++      return 0;
++    }
++  }
++  if (!audio::GetMixer().Open(int(rate ? rate : 44100))) {
++    SetError("No digital audio device available");
++    return 1;
++  }
++  std::lock_guard<std::mutex> l(Mu());
++  State& st = S();
++  st.driver = NewBlock(st);
++  audio::GetMixer().set_master(st.master / 127.0f);
++  StartService();
++  if (Arg(c, 0)) Wr32(Arg(c, 0), st.driver);
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_waveOutClose@4", AIL_waveOutClose, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  CloseDriver();
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_midiOutClose@4", AIL_midiOutClose, 1) { return 0; }
++
++HLE_NAMED("mss32.dll", "_AIL_mem_alloc_lock@4", AIL_mem_alloc_lock, 1) {
++  uint32_t n = Arg(c, 0);
++  return n ? HeapAllocProcess(n, true) : 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_mem_free_lock@4", AIL_mem_free_lock, 1) {
++  if (Arg(c, 0)) HeapFreeProcess(Arg(c, 0));
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_sample_user_data@12", AIL_set_sample_user_data, 3) {
++  std::lock_guard<std::mutex> l(Mu());
++  if (Sample* s = FindSample(Arg(c, 0), false, "AIL_set_sample_user_data")) {
++    uint32_t i = Arg(c, 1);
++    if (i < 32) s->user_data[i] = Arg(c, 2);
++  }
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_sample_user_data@8", AIL_sample_user_data, 2) {
++  std::lock_guard<std::mutex> l(Mu());
++  Sample* s = FindSample(Arg(c, 0), false, "AIL_sample_user_data");
++  uint32_t i = Arg(c, 1);
++  return s && i < 32 ? s->user_data[i] : 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_sample_pan@8", AIL_set_sample_pan, 2) {
++  std::lock_guard<std::mutex> l(Mu());
++  if (Sample* s = FindSample(Arg(c, 0), false, "AIL_set_sample_pan")) {
++    s->pan = std::clamp<int>(int32_t(Arg(c, 1)), 0, 127) / 127.0f;
++    ApplyVolume(*s);
++  }
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_sample_reverb@16", AIL_set_sample_reverb, 4) {
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_sample_processor@12", AIL_set_sample_processor, 3) {
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_named_sample_file@20", AIL_set_named_sample_file, 5) {
++  uint32_t h = Arg(c, 0), filename = Arg(c, 1), image = Arg(c, 2), size = Arg(c, 3);
++  auto bytes = std::make_shared<std::vector<uint8_t>>();
++  if (image && size) {
++    if (!EnsureReadable(c, image, size)) {
++      WarnF("mss32: AIL_set_named_sample_file: unreadable image %08X+%u\n", image, size);
++      return 0;
++    }
++    bytes->assign(GPtr(image), GPtr(image) + size);
++  } else {
++    std::string name = GStr(filename);
++    if (!ReadThroughCallbacks(c, filename, bytes.get()) || bytes->empty()) {
++      std::string path = HostPath(GuestGameDir() + "\\" + name);
++      FILE* f = std::fopen(path.c_str(), "rb");
++      if (!f) path = HostPath(name), f = std::fopen(path.c_str(), "rb");
++      if (f) {
++        uint8_t buf[65536];
++        size_t n;
++        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0)
++          bytes->insert(bytes->end(), buf, buf + n);
++        std::fclose(f);
++      }
++    }
++    if (bytes->empty()) {
++      WarnF("mss32: AIL_set_named_sample_file(%s): cannot read file\n", name.c_str());
++      SetError("Unable to open file " + name);
++      return 0;
++    }
++  }
++  std::string err;
++  auto src = audio::MakeWavSource(bytes, &err);
++  if (!src) src = audio::MakeSource(bytes, &err);
++  std::lock_guard<std::mutex> l(Mu());
++  Sample* s = FindSample(h, false, "AIL_set_named_sample_file");
++  if (!s) return 0;
++  s->v.state = Voice::State::Idle;
++  s->v.eos = false;
++  s->seq = NextSeq();
++  s->v.src = std::move(src);
++  if (s->v.src) {
++    s->v.Seek(0);
++    s->v.rate = 0;
++    s->bytes_per_frame = s->v.src->bytes_per_frame();
++    s->length = s->v.src->Length();
++  }
++  s->start_pos_set = false;
++  return s->v.src ? 1 : 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_init_sequence@12", AIL_init_sequence, 3) {
++  uint32_t h = Arg(c, 0);
++  if (!h) return 0;
++  std::lock_guard<std::mutex> l(Mu());
++  S().sequences[h] = Sequence{};
++  return 1;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_end_sequence@4", AIL_end_sequence, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = S().sequences.find(Arg(c, 0));
++  if (it != S().sequences.end()) it->second.playing = false;
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_release_sequence_handle@4", AIL_release_sequence_handle, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  S().sequences.erase(Arg(c, 0));
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_start_sequence@4", AIL_start_sequence, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = S().sequences.find(Arg(c, 0));
++  if (it != S().sequences.end()) it->second.playing = true;
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_register_sequence_callback@8", AIL_register_sequence_callback, 2) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = S().sequences.find(Arg(c, 0));
++  if (it != S().sequences.end()) it->second.cb = Arg(c, 1);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_set_sequence_user_data@12", AIL_set_sequence_user_data, 3) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = S().sequences.find(Arg(c, 0));
++  if (it != S().sequences.end() && Arg(c, 1) < 32)
++    it->second.user_data[Arg(c, 1)] = Arg(c, 2);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_sequence_user_data@8", AIL_sequence_user_data, 2) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = S().sequences.find(Arg(c, 0));
++  return it != S().sequences.end() && Arg(c, 1) < 32 ? it->second.user_data[Arg(c, 1)] : 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_sequence_ms_position@12", AIL_sequence_ms_position, 3) {
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0);
++  if (Arg(c, 2)) Wr32(Arg(c, 2), 0);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_get_DirectSound_info@12", AIL_get_DirectSound_info, 3) {
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "RIB_find_file_provider", RIB_find_file_provider, 3) { return 0; }
++
++HLE_NAMED("mss32.dll", "_AIL_decompress_ASI@24", AIL_decompress_ASI, 6) { return 0; }
++
+ }  // namespace
+ 
+ bool MilesDriverOpen() {
+diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
+index 4aa597a..d23f536 100644
+--- a/platforms/win32/src/win32/user32_input.cpp
++++ b/platforms/win32/src/win32/user32_input.cpp
+@@ -8,6 +8,7 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <cstring>
++#include <cstdarg>
+ #include <map>
+ #include <mutex>
+ #include <string>
+@@ -531,6 +532,147 @@ HLE("user32.dll", wsprintfA, kCdecl) {
+   return uint32_t(r.size());
+ }
+ 
++
++// ---- rectangles, strings, keyboard, cursors ----------------------------------------
++
++int32_t* RectAt(uint32_t r) { return reinterpret_cast<int32_t*>(GPtr(r)); }
++
++HLE("user32.dll", SetRect, 5) {
++  int32_t* r = RectAt(Arg(c, 0));
++  r[0] = int32_t(Arg(c, 1)); r[1] = int32_t(Arg(c, 2));
++  r[2] = int32_t(Arg(c, 3)); r[3] = int32_t(Arg(c, 4));
++  return 1;
++}
++HLE("user32.dll", SetRectEmpty, 1) {
++  int32_t* r = RectAt(Arg(c, 0));
++  r[0] = r[1] = r[2] = r[3] = 0;
++  return 1;
++}
++HLE("user32.dll", IsRectEmpty, 1) {
++  int32_t* r = RectAt(Arg(c, 0));
++  return r[2] <= r[0] || r[3] <= r[1];
++}
++HLE("user32.dll", CopyRect, 2) {
++  int32_t* d = RectAt(Arg(c, 0)); int32_t* s = RectAt(Arg(c, 1));
++  d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
++  return 1;
++}
++HLE("user32.dll", EqualRect, 2) {
++  int32_t* a = RectAt(Arg(c, 0)); int32_t* b = RectAt(Arg(c, 1));
++  return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
++}
++HLE("user32.dll", InflateRect, 3) {
++  int32_t* r = RectAt(Arg(c, 0));
++  int32_t dx = int32_t(Arg(c, 1)), dy = int32_t(Arg(c, 2));
++  r[0] -= dx; r[1] -= dy; r[2] += dx; r[3] += dy;
++  return 1;
++}
++HLE("user32.dll", OffsetRect, 3) {
++  int32_t* r = RectAt(Arg(c, 0));
++  int32_t dx = int32_t(Arg(c, 1)), dy = int32_t(Arg(c, 2));
++  r[0] += dx; r[1] += dy; r[2] += dx; r[3] += dy;
++  return 1;
++}
++HLE("user32.dll", PtInRect, 3) {
++  int32_t* r = RectAt(Arg(c, 0));
++  int32_t x = int32_t(Arg(c, 1)), y = int32_t(Arg(c, 2));
++  return x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
++}
++HLE("user32.dll", IntersectRect, 3) {
++  int32_t* d = RectAt(Arg(c, 0)); int32_t* a = RectAt(Arg(c, 1)); int32_t* b = RectAt(Arg(c, 2));
++  int32_t l = std::max(a[0], b[0]), t = std::max(a[1], b[1]);
++  int32_t rr = std::min(a[2], b[2]), bb = std::min(a[3], b[3]);
++  if (l >= rr || t >= bb) {
++    d[0] = d[1] = d[2] = d[3] = 0;
++    return 0;
++  }
++  d[0] = l; d[1] = t; d[2] = rr; d[3] = bb;
++  return 1;
++}
++HLE("user32.dll", UnionRect, 3) {
++  int32_t* d = RectAt(Arg(c, 0)); int32_t* a = RectAt(Arg(c, 1)); int32_t* b = RectAt(Arg(c, 2));
++  if (a[2] <= a[0] || a[3] <= a[1]) {
++    d[0] = b[0]; d[1] = b[1]; d[2] = b[2]; d[3] = b[3];
++    return b[2] > b[0] && b[3] > b[1];
++  }
++  if (b[2] <= b[0] || b[3] <= b[1]) {
++    d[0] = a[0]; d[1] = a[1]; d[2] = a[2]; d[3] = a[3];
++    return 1;
++  }
++  d[0] = std::min(a[0], b[0]); d[1] = std::min(a[1], b[1]);
++  d[2] = std::max(a[2], b[2]); d[3] = std::max(a[3], b[3]);
++  return 1;
++}
++HLE("user32.dll", FrameRect, 3) { return 1; }
++
++HLE("user32.dll", GetKeyboardLayoutNameA, 1) {
++  PutStr(Arg(c, 0), "00000409");
++  return 1;
++}
++HLE("user32.dll", ActivateKeyboardLayout, 2) { return 0x04090409; }
++HLE("user32.dll", GetKeyboardLayoutList, 2) {
++  if (Arg(c, 1) && Arg(c, 0)) Wr32(Arg(c, 1), 0x04090409);
++  return 1;
++}
++HLE("user32.dll", CharUpperA, 1) {
++  uint32_t p = Arg(c, 0);
++  if (p < 0x10000) return uint32_t(std::toupper(p & 0xFF));
++  std::string s = GStr(p);
++  for (auto& ch : s) ch = char(std::toupper(uint8_t(ch)));
++  PutStr(p, s);
++  return p;
++}
++HLE("user32.dll", OemToCharA, 2) { PutStr(Arg(c, 1), GStr(Arg(c, 0))); return 1; }
++HLE("user32.dll", CharToOemA, 2) { PutStr(Arg(c, 1), GStr(Arg(c, 0))); return 1; }
++HLE("user32.dll", LoadCursorFromFileA, 1) {
++  std::string path = HostPath(GStr(Arg(c, 0)));
++  struct stat st;
++  if (stat(path.c_str(), &st) != 0) return 0;
++  return 0x00010000u | 1;
++}
++
++// wvsprintfA(buf, fmt, arglist): like wsprintfA, with a pointer to the
++// varargs instead of inline args.
++HLE("user32.dll", wvsprintfA, kCdecl) {
++  uint32_t out = Arg(c, 0), argp = Arg(c, 2);
++  std::string fmt = GStr(Arg(c, 1));
++  std::string r;
++  for (size_t i = 0; i < fmt.size(); i++) {
++    if (fmt[i] != '%') { r += fmt[i]; continue; }
++    std::string spec = "%";
++    i++;
++    while (i < fmt.size() && std::strchr("-#0 +", fmt[i])) spec += fmt[i++];
++    while (i < fmt.size() && std::isdigit(uint8_t(fmt[i]))) spec += fmt[i++];
++    if (i < fmt.size() && fmt[i] == '.') {
++      spec += fmt[i++];
++      while (i < fmt.size() && std::isdigit(uint8_t(fmt[i]))) spec += fmt[i++];
++    }
++    while (i < fmt.size() && std::strchr("hlwI", fmt[i])) {
++      if (fmt[i] == 'l' && i + 1 < fmt.size() && fmt[i + 1] == 'l') { i++; }
++      i++;
++    }
++    if (i >= fmt.size()) break;
++    char conv = fmt[i];
++    uint32_t a = argp ? Rd32(argp) : 0;
++    if (argp) argp += 4;
++    if (conv == '%') { r += '%'; continue; }
++    spec += conv;
++    char buf[256];
++    if (conv == 's') {
++      std::string s = a > 0x10000 ? GStr(a) : "";
++      r += s;
++      continue;
++    }
++    if (conv == 'c') { r += char(a & 0xFF); continue; }
++    if (conv == 'd' || conv == 'i') std::snprintf(buf, sizeof buf, spec.c_str(), int32_t(a));
++    else if (conv == 'u' || conv == 'x' || conv == 'X') std::snprintf(buf, sizeof buf, spec.c_str(), a);
++    else { r += fmt[i]; continue; }
++    r += buf;
++  }
++  PutStr(out, r);
++  return uint32_t(r.size());
++}
++
+ }  // namespace
+ }  // namespace hle
+ }  // namespace recomp
+diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
+index d72bda4..e2c9a3b 100644
+--- a/platforms/win32/src/win32/user32_window.cpp
++++ b/platforms/win32/src/win32/user32_window.cpp
+@@ -1151,6 +1151,16 @@ std::string ClassKey(uint32_t name) {
+   return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
+ }
+ 
++// Resolves a class name argument to the key in g_classes, following an
++// atom returned by RegisterClass to the registered class name.
++std::string ResolveClassKey(uint32_t name) {
++  if (name >= 0x10000) return Lower(GStr(name));
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (const auto& [k, v] : g_classes)
++    if (v.atom == name) return k;
++  return ClassKey(name);
++}
++
+ // The system control classes every process has (see "built-in control
+ // classes" below). Their window procedures are host handlers behind
+ // thunks, so games can subclass them and chain with CallWindowProc.
+@@ -1214,7 +1224,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+            hinst = Arg(c, 10), param = Arg(c, 11);
+   int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
+           h = int32_t(Arg(c, 7));
+-  std::string cls = ClassKey(cls_va);
++  std::string cls = ResolveClassKey(cls_va);
+   EnsureSystemClasses();
+   Window win;
+   {
+@@ -1583,7 +1593,7 @@ HLE("user32.dll", GetWindow, 2) {
+ HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
+ 
+ HLE("user32.dll", FindWindowA, 2) {
+-  std::string cls = Arg(c, 0) ? Lower(GStr(Arg(c, 0))) : "";
++  std::string cls = Arg(c, 0) ? ResolveClassKey(Arg(c, 0)) : "";
+   std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
+   std::lock_guard<std::recursive_mutex> l(g_mu);
+   for (auto& [h, w] : g_windows) {
+@@ -2319,6 +2329,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+ HLE("user32.dll", GetClipboardData, 1) { return 0; }
+ HLE("user32.dll", SetClipboardData, 2) { return 0; }
+ 
++
++// ---- additional window, dialog, scroll and menu calls ------------------------------
++
++std::map<std::pair<uint32_t, std::string>, uint32_t> g_props;
++
++HLE("user32.dll", GetWindowThreadProcessId, 2) {
++  uint32_t tid = CurrentThread()->tid;
++  {
++    std::lock_guard<std::recursive_mutex> l(g_mu);
++    if (Window* w = Win(Arg(c, 0))) tid = w->tid;
++  }
++  if (Arg(c, 1)) Wr32(Arg(c, 1), tid);
++  return tid;
++}
++
++HLE("user32.dll", GetUpdateRect, 3) {
++  if (Arg(c, 1)) {
++    Wr32(Arg(c, 1), 0); Wr32(Arg(c, 1) + 4, 0);
++    Wr32(Arg(c, 1) + 8, 0); Wr32(Arg(c, 1) + 12, 0);
++  }
++  return 0;
++}
++HLE("user32.dll", ValidateRect, 2) { return 1; }
++
++HLE("user32.dll", GetClassNameA, 3) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  Window* w = Win(Arg(c, 0));
++  if (!w) return 0;
++  return PutCounted(Arg(c, 1), uint32_t(Arg(c, 2)), w->cls, false);
++}
++
++HLE("user32.dll", GetCapture, 0) { return g_capture; }
++
++HLE("user32.dll", GetTopWindow, 1) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t parent = Arg(c, 0);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (parent ? (w.parent == parent && (w.style & WS_CHILD))
++               : !(w.style & WS_CHILD))
++      return h;
++  }
++  return 0;
++}
++
++HLE("user32.dll", IsChild, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t parent = Arg(c, 0), child = Arg(c, 1);
++  while (child) {
++    Window* w = Win(child);
++    if (!w || !w->parent) return 0;
++    if (w->parent == parent) return 1;
++    child = w->parent;
++  }
++  return 0;
++}
++
++HLE("user32.dll", GetClassLongA, 3) { return 0; }
++
++HLE("user32.dll", GetClassInfoA, 3) {
++  std::string key = ResolveClassKey(Arg(c, 1));
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_classes.find(key);
++  if (it == g_classes.end()) return 0;
++  uint32_t wc = Arg(c, 2);
++  std::memset(GPtr(wc), 0, 48);
++  Wr32(wc + 0, it->second.style);
++  Wr32(wc + 4, it->second.wndproc);
++  Wr32(wc + 12, it->second.wnd_extra);
++  uint32_t namep = HeapAllocProcess(uint32_t(key.size() + 1), false);
++  PutStr(namep, key);
++  Wr32(wc + 36, namep);
++  return 1;
++}
++
++HLE("user32.dll", GetDlgCtrlID, 1) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  Window* w = Win(Arg(c, 0));
++  return w ? w->id : 0;
++}
++
++HLE("user32.dll", GetDlgItem, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t parent = Arg(c, 0), id = Arg(c, 1);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == parent && w.id == id) return h;
++  }
++  return 0;
++}
++
++HLE("user32.dll", GetNextDlgTabItem, 3) { return 0; }
++
++HLE("user32.dll", CheckDlgButton, 3) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1)) {
++      w.check = Arg(c, 2);
++      return 1;
++    }
++  }
++  return 0;
++}
++
++HLE("user32.dll", IsDlgButtonChecked, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1)) return w.check;
++  }
++  return 0;
++}
++
++HLE("user32.dll", CheckRadioButton, 4) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t parent = Arg(c, 0), first = Arg(c, 1), last = Arg(c, 2), check = Arg(c, 3);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed || w.parent != parent) continue;
++    if (w.id >= first && w.id <= last) w.check = w.id == check ? 1 : 0;
++  }
++  return 1;
++}
++
++HLE("user32.dll", SetDlgItemTextA, 3) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1)) {
++      w.title = GStr(Arg(c, 2));
++      return 1;
++    }
++  }
++  return 0;
++}
++
++HLE("user32.dll", GetDlgItemTextA, 4) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1))
++      return PutCounted(Arg(c, 2), uint32_t(Arg(c, 3)), w.title, false);
++  }
++  return 0;
++}
++
++HLE("user32.dll", SetDlgItemInt, 4) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1)) {
++      w.title = std::to_string(int32_t(Arg(c, 2)));
++      return 1;
++    }
++  }
++  return 0;
++}
++
++HLE("user32.dll", GetDlgItemInt, 4) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1)) {
++      char* end = nullptr;
++      long v = std::strtol(w.title.c_str(), &end, 10);
++      if (Arg(c, 3)) Wr32(Arg(c, 3), end && *end == 0 ? 1 : 0);
++      return uint32_t(v);
++    }
++  }
++  return 0;
++}
++
++HLE("user32.dll", SendDlgItemMessageA, 5) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows) {
++    if (w.destroyed) continue;
++    if (w.parent == Arg(c, 0) && w.id == Arg(c, 1))
++      return Send(h, Arg(c, 2), Arg(c, 3), Arg(c, 4));
++  }
++  return 0;
++}
++
++HLE("user32.dll", SetPropA, 3) {
++  std::string key = Arg(c, 1) < 0x10000 ? "#" + std::to_string(Arg(c, 1)) : GStr(Arg(c, 1));
++  g_props[{Arg(c, 0), key}] = Arg(c, 2);
++  return 1;
++}
++HLE("user32.dll", GetPropA, 2) {
++  std::string key = Arg(c, 1) < 0x10000 ? "#" + std::to_string(Arg(c, 1)) : GStr(Arg(c, 1));
++  auto it = g_props.find({Arg(c, 0), key});
++  return it == g_props.end() ? 0 : it->second;
++}
++HLE("user32.dll", RemovePropA, 2) {
++  std::string key = Arg(c, 1) < 0x10000 ? "#" + std::to_string(Arg(c, 1)) : GStr(Arg(c, 1));
++  auto it = g_props.find({Arg(c, 0), key});
++  uint32_t old = it == g_props.end() ? 0 : it->second;
++  if (it != g_props.end()) g_props.erase(it);
++  return old;
++}
++
++HLE("user32.dll", GetWindowPlacement, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  Window* w = Win(Arg(c, 0));
++  if (!w) return 0;
++  uint32_t p = Arg(c, 1);
++  std::memset(GPtr(p), 0, 44);
++  Wr32(p + 0, 44);
++  Wr32(p + 8, w->minimized ? 2 : 1);  // SW_SHOWMINIMIZED : SW_SHOWNORMAL
++  Wr32(p + 28, uint32_t(w->x)); Wr32(p + 32, uint32_t(w->y));
++  Wr32(p + 36, uint32_t(w->x + w->w)); Wr32(p + 40, uint32_t(w->y + w->h));
++  return 1;
++}
++HLE("user32.dll", SetWindowPlacement, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  Window* w = Win(Arg(c, 0));
++  if (!w) return 0;
++  uint32_t p = Arg(c, 1);
++  w->x = int32_t(Rd32(p + 28)); w->y = int32_t(Rd32(p + 32));
++  w->w = int32_t(Rd32(p + 36)) - w->x; w->h = int32_t(Rd32(p + 40)) - w->y;
++  return 1;
++}
++
++// Scroll bars: the game draws its own UI; positions are kept per window.
++std::map<uint32_t, int32_t> g_scroll_pos, g_scroll_min, g_scroll_max;
++
++HLE("user32.dll", SetScrollPos, 4) {
++  uint32_t h = Arg(c, 0); int32_t old = g_scroll_pos[h];
++  g_scroll_pos[h] = int32_t(Arg(c, 1));
++  return uint32_t(old);
++}
++HLE("user32.dll", GetScrollPos, 2) { return uint32_t(g_scroll_pos[Arg(c, 0)]); }
++HLE("user32.dll", SetScrollRange, 5) {
++  uint32_t h = Arg(c, 0);
++  g_scroll_min[h] = int32_t(Arg(c, 1));
++  g_scroll_max[h] = int32_t(Arg(c, 2));
++  return 1;
++}
++HLE("user32.dll", GetScrollRange, 4) {
++  uint32_t h = Arg(c, 0);
++  if (Arg(c, 1)) Wr32(Arg(c, 1), uint32_t(g_scroll_min[h]));
++  if (Arg(c, 2)) Wr32(Arg(c, 2), uint32_t(g_scroll_max[h]));
++  return 1;
++}
++HLE("user32.dll", ShowScrollBar, 3) { return 1; }
++HLE("user32.dll", SetScrollInfo, 4) {
++  uint32_t h = Arg(c, 0), info = Arg(c, 1);
++  if (info) {
++    int32_t npos = int32_t(Rd32(info + 0));
++    int32_t nmin = int32_t(Rd32(info + 12));
++    int32_t nmax = int32_t(Rd32(info + 16));
++    g_scroll_pos[h] = npos; g_scroll_min[h] = nmin; g_scroll_max[h] = nmax;
++  }
++  return 1;
++}
++HLE("user32.dll", GetScrollInfo, 3) {
++  uint32_t h = Arg(c, 0), info = Arg(c, 1);
++  if (info) {
++    Wr32(info + 0, uint32_t(g_scroll_pos[h]));
++    Wr32(info + 12, uint32_t(g_scroll_min[h]));
++    Wr32(info + 16, uint32_t(g_scroll_max[h]));
++  }
++  return 1;
++}
++HLE("user32.dll", ScrollWindow, 5) { return 1; }
++HLE("user32.dll", ScrollWindowEx, 9) { return 1; }
++
++HLE("user32.dll", BeginDeferWindowPos, 1) { return 0x90000001u; }
++HLE("user32.dll", DeferWindowPos, 8) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  if (Window* w = Win(Arg(c, 1))) {
++    int32_t x = int32_t(Arg(c, 3)), y = int32_t(Arg(c, 4));
++    int32_t ww = int32_t(Arg(c, 5)), hh = int32_t(Arg(c, 6));
++    w->x = x; w->y = y; w->w = ww; w->h = hh;
++    if (w->sdl) SDL_SetWindowPosition(w->sdl, ToPoints(w->sdl, x), ToPoints(w->sdl, y));
++  }
++  return Arg(c, 0);
++}
++HLE("user32.dll", EndDeferWindowPos, 1) { return 1; }
++
++HLE("user32.dll", AdjustWindowRectEx, 4) {
++  int border = 0, caption = 0;
++  FrameSize(Arg(c, 1), &border, &caption);
++  int32_t* r = reinterpret_cast<int32_t*>(GPtr(Arg(c, 0)));
++  r[0] -= border; r[1] -= border + caption;
++  r[2] += border; r[3] += border;
++  return 1;
++}
++
++HLE("user32.dll", GetWindowDC, 1) { return DcForWindow(Arg(c, 0)); }
++HLE("user32.dll", ShowOwnedPopups, 2) { return 1; }
++
++// Menus: no menu is created by this game; the calls that reach here answer
++// empty/absent handles rather than failing.
++HLE("user32.dll", GetMenu, 1) { return 0; }
++HLE("user32.dll", GetSubMenu, 2) { return 0; }
++HLE("user32.dll", GetMenuItemCount, 1) { return 0; }
++HLE("user32.dll", GetMenuItemID, 2) { return 0xFFFFFFFFu; }
++HLE("user32.dll", GetMenuState, 3) { return 0xFFFFFFFFu; }
++HLE("user32.dll", EnableMenuItem, 3) { return 0; }
++HLE("user32.dll", CheckMenuItem, 3) { return 0; }
++HLE("user32.dll", SetMenuItemBitmaps, 5) { return 1; }
++HLE("user32.dll", ModifyMenuA, 6) { return 1; }
++HLE("user32.dll", GetMenuCheckMarkDimensions, 0) { return 0x000D000D; }
++HLE("user32.dll", TrackPopupMenu, 7) { return 0; }
++HLE("user32.dll", DestroyMenu, 1) { return 1; }
++HLE("user32.dll", InsertMenuA, 5) { return 1; }
++HLE("user32.dll", DeleteMenu, 3) { return 1; }
++HLE("user32.dll", GetMenuStringA, 5) { return 0; }
++
+ }  // namespace
+ }  // namespace hle
+ }  // namespace recomp
+diff --git a/src/x86/ctx.h b/src/x86/ctx.h
+index 0344e09..49f4132 100644
+--- a/src/x86/ctx.h
++++ b/src/x86/ctx.h
+@@ -53,6 +53,7 @@ struct Ctx {
+   // guests have xmm0-7; ymm_hi holds bits 255:128 of the AVX registers.
+   Xmm xmm[16];
+   Xmm ymm_hi[16];
++  uint64_t mm[8];
+   uint32_t mxcsr;
+   Thread* thread;    // runtime-owned per-thread data
+ };
+diff --git a/src/x86/lifted.h b/src/x86/lifted.h
+index af4eba7..3245c4e 100644
+--- a/src/x86/lifted.h
++++ b/src/x86/lifted.h
+@@ -8,6 +8,7 @@
+ #include <cstring>
+ 
+ #include "x86/ctx.h"
++#include "x86/mmx.h"
+ #include "x86/sse.h"
+ #include "x86/x87.h"
+ 
+diff --git a/src/x86/mmx.h b/src/x86/mmx.h
+new file mode 100644
+index 0000000..1a26633
+--- /dev/null
++++ b/src/x86/mmx.h
+@@ -0,0 +1,95 @@
++#pragma once
++// MMX packed-integer operations for lifted code. The MMX registers live in
++// Ctx::mm (not aliased with x87 state: games use EMMS and pure MMX/GPR
++// transfers, never mixing the two register files).
++#include <cstdint>
++
++#include "x86/x87.h"
++
++namespace recomp::mmx {
++
++inline uint16_t W16(uint64_t v, int i) { return uint16_t(v >> (16 * i)); }
++inline uint32_t W32(uint64_t v, int i) { return uint32_t(v >> (32 * i)); }
++inline uint16_t B(uint64_t v, int i) { return uint16_t((v >> (8 * i)) & 0xFF); }
++inline uint64_t Pack4x16(uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
++  return uint64_t(a) | uint64_t(b) << 16 | uint64_t(c) << 32 | uint64_t(d) << 48;
++}
++inline uint64_t Pack8x8(const uint16_t b[8]) {
++  uint64_t v = 0;
++  for (int i = 0; i < 8; i++) v |= uint64_t(b[i] & 0xFF) << (8 * i);
++  return v;
++}
++
++inline uint64_t AddW(uint64_t a, uint64_t b) {
++  uint16_t r[4];
++  for (int i = 0; i < 4; i++) r[i] = uint16_t(W16(a, i) + W16(b, i));
++  return Pack4x16(r[0], r[1], r[2], r[3]);
++}
++
++inline uint64_t MulLW(uint64_t a, uint64_t b) {
++  uint16_t r[4];
++  for (int i = 0; i < 4; i++)
++    r[i] = uint16_t(int32_t(int16_t(W16(a, i))) * int32_t(int16_t(W16(b, i))));
++  return Pack4x16(r[0], r[1], r[2], r[3]);
++}
++
++inline uint64_t MulHW(uint64_t a, uint64_t b) {
++  uint16_t r[4];
++  for (int i = 0; i < 4; i++) {
++    int32_t p = int32_t(int16_t(W16(a, i))) * int32_t(int16_t(W16(b, i)));
++    r[i] = uint16_t(uint32_t(p) >> 16);
++  }
++  return Pack4x16(r[0], r[1], r[2], r[3]);
++}
++
++inline uint64_t PackUSWB(uint64_t a, uint64_t b) {
++  uint16_t r[8];
++  for (int i = 0; i < 4; i++) {
++    int16_t x = int16_t(W16(a, i));
++    r[i] = x < 0 ? 0 : x > 255 ? 255 : uint16_t(x);
++  }
++  for (int i = 0; i < 4; i++) {
++    int16_t x = int16_t(W16(b, i));
++    r[4 + i] = x < 0 ? 0 : x > 255 ? 255 : uint16_t(x);
++  }
++  return Pack8x8(r);
++}
++
++inline uint64_t UnpackLBW(uint64_t a, uint64_t b) {
++  uint64_t r = 0;
++  for (int i = 0; i < 4; i++) {
++    r |= uint64_t(B(a, i)) << (16 * i);
++    r |= uint64_t(B(b, i)) << (16 * i + 8);
++  }
++  return r;
++}
++
++inline uint64_t UnpackLWD(uint64_t a, uint64_t b) {
++  uint64_t r = 0;
++  for (int i = 0; i < 2; i++) {
++    r |= uint64_t(W16(a, i)) << (32 * i);
++    r |= uint64_t(W16(b, i)) << (32 * i + 16);
++  }
++  return r;
++}
++
++inline uint64_t ShiftLeftW(uint64_t v, uint64_t n) {
++  if (n >= 16) return 0;
++  uint16_t r[4];
++  for (int i = 0; i < 4; i++) r[i] = uint16_t(W16(v, i) << n);
++  return Pack4x16(r[0], r[1], r[2], r[3]);
++}
++
++inline uint64_t ShiftRightW(uint64_t v, uint64_t n) {
++  if (n >= 16) return 0;
++  uint16_t r[4];
++  for (int i = 0; i < 4; i++) r[i] = uint16_t(W16(v, i) >> n);
++  return Pack4x16(r[0], r[1], r[2], r[3]);
++}
++
++inline void Emms(x87::State& s) {
++  s.empty = 0xFF;
++  s.top = 0;
++}
++
++}  // namespace recomp::mmx
+diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
+index 386100c..ff8a954 100644
+--- a/tools/lifter_x86/emit.cpp
++++ b/tools/lifter_x86/emit.cpp
+@@ -207,6 +207,15 @@ bool IsSse(const ZydisDecodedInstruction& d) {
+   }
+ }
+ 
++bool IsMmx(const ZydisDecodedInstruction& d) {
++  if (d.meta.category == ZYDIS_CATEGORY_MMX) return true;
++  switch (d.meta.isa_set) {
++    case ZYDIS_ISA_SET_PENTIUMMMX: case ZYDIS_ISA_SET_SSE2MMX:
++    case ZYDIS_ISA_SET_SSSE3MMX: return true;
++    default: return false;
++  }
++}
++
+ bool IsFcmov(ZydisMnemonic m) {
+   switch (m) {
+     case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVBE:
+@@ -633,6 +642,7 @@ class InsnEmitter {
+   void EmitString64(int n, StringKind kind, ZydisRegister seg);
+   void EmitX87();
+   void EmitSse();
++  void EmitMmx();
+   void EmitAvx();
+   // ---- AVX: VEX operands by 128-bit half (h = 0: c.xmm, 1: c.ymm_hi) ----
+   static int VecIndex(ZydisRegister r) {
+@@ -1551,6 +1561,95 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
+   }
+ }
+ 
++void InsnEmitter::EmitMmx() {
++  const auto m = d_.mnemonic;
++  if (m == ZYDIS_MNEMONIC_EMMS) {
++    L("::recomp::mmx::Emms(c.fpu);");
++    return;
++  }
++  auto mmidx = [&](int i) {
++    ZydisRegister r = Op(i).reg.value;
++    return (r >= ZYDIS_REGISTER_MM0 && r <= ZYDIS_REGISTER_MM7) ? int(r - ZYDIS_REGISTER_MM0) : -1;
++  };
++  auto src64 = [&](int i) -> std::string {
++    if (IsReg(i) && mmidx(i) >= 0) return Fmt("c.mm[%d]", mmidx(i));
++    if (IsMem(i)) return Fmt("::recomp::lift::Rd<uint64_t>(B, m%d)", i);
++    if (IsReg(i)) return Fmt("uint64_t(%s)", Read(i).c_str());
++    return "0ull";
++  };
++  auto dstmm = [&](int i) { return Fmt("c.mm[%d]", mmidx(i)); };
++  if (!PrepareMem()) return Unimpl();
++  switch (m) {
++    case ZYDIS_MNEMONIC_MOVD: {
++      if (mmidx(0) >= 0 && mmidx(1) < 0) {
++        L(Fmt("const uint32_t v = %s;", Read(1, 4).c_str()));
++        L(Fmt("c.mm[%d] = uint64_t(v);", mmidx(0)));
++      } else if (mmidx(1) >= 0) {
++        L(Write(0, Fmt("uint32_t(c.mm[%d])", mmidx(1)), 4));
++      } else {
++        return Unimpl();
++      }
++      return;
++    }
++    case ZYDIS_MNEMONIC_MOVQ: {
++      if (mmidx(0) >= 0) {
++        L(Fmt("const uint64_t v = %s;", src64(1).c_str()));
++        L(Fmt("c.mm[%d] = v;", mmidx(0)));
++      } else if (mmidx(1) >= 0) {
++        L(Write(0, Fmt("uint64_t(c.mm[%d])", mmidx(1)), 8));
++      } else {
++        return Unimpl();
++      }
++      return;
++    }
++    case ZYDIS_MNEMONIC_PADDW:
++    case ZYDIS_MNEMONIC_PMULLW:
++    case ZYDIS_MNEMONIC_PMULHW:
++    case ZYDIS_MNEMONIC_PUNPCKLBW:
++    case ZYDIS_MNEMONIC_PUNPCKLWD:
++    case ZYDIS_MNEMONIC_PACKUSWB: {
++      if (mmidx(0) < 0) return Unimpl();
++      L(Fmt("const uint64_t a = %s;", dstmm(0).c_str()));
++      L(Fmt("const uint64_t b = %s;", src64(1).c_str()));
++      const char* fn = m == ZYDIS_MNEMONIC_PADDW      ? "AddW"
++                       : m == ZYDIS_MNEMONIC_PMULLW    ? "MulLW"
++                       : m == ZYDIS_MNEMONIC_PMULHW    ? "MulHW"
++                       : m == ZYDIS_MNEMONIC_PUNPCKLBW ? "UnpackLBW"
++                       : m == ZYDIS_MNEMONIC_PUNPCKLWD ? "UnpackLWD"
++                                                       : "PackUSWB";
++      L(Fmt("%s = ::recomp::mmx::%s(a, b);", dstmm(0).c_str(), fn));
++      return;
++    }
++    case ZYDIS_MNEMONIC_PAND:
++    case ZYDIS_MNEMONIC_POR:
++    case ZYDIS_MNEMONIC_PXOR: {
++      if (mmidx(0) < 0) return Unimpl();
++      L(Fmt("const uint64_t b = %s;", src64(1).c_str()));
++      const char* op = m == ZYDIS_MNEMONIC_PAND ? "&" : m == ZYDIS_MNEMONIC_POR ? "|" : "^";
++      L(Fmt("%s = %s %s b;", dstmm(0).c_str(), dstmm(0).c_str(), op));
++      return;
++    }
++    case ZYDIS_MNEMONIC_PSLLW:
++    case ZYDIS_MNEMONIC_PSRLW: {
++      if (mmidx(0) < 0) return Unimpl();
++      std::string cnt;
++      if (Nvis() > 1 && IsImm(1))
++        cnt = Fmt("uint64_t(%s)", Hex(uint32_t(Op(1).imm.value.u & 0xFF)).c_str());
++      else if (Nvis() > 1)
++        cnt = src64(1);
++      else
++        return Unimpl();
++      L(Fmt("const uint64_t a = %s;", dstmm(0).c_str()));
++      L(Fmt("const uint64_t n = %s;", cnt.c_str()));
++      L(Fmt("%s = ::recomp::mmx::%s(a, n);", dstmm(0).c_str(),
++            m == ZYDIS_MNEMONIC_PSLLW ? "ShiftLeftW" : "ShiftRightW"));
++      return;
++    }
++    default:
++      return Unimpl();
++  }
++}
++
+ void InsnEmitter::EmitSse() {
+   using namespace std::string_literals;
+   const auto m = d_.mnemonic;
+@@ -3221,6 +3320,7 @@ void InsnEmitter::Emit() {
+     for (int i = 0; i < Nvis(); i++)
+       if (IsReg(i) && VecIndex(Op(i).reg.value) >= 0) vex_vec = true;
+   if (d_.meta.isa_set == ZYDIS_ISA_SET_AVX || vex_vec) return EmitAvx();
++  if (IsMmx(d_)) return EmitMmx();
+   if (IsSse(d_)) return EmitSse();
+   if (d_.meta.category == ZYDIS_CATEGORY_STRINGOP) return EmitString();
+ 

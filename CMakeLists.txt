@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.25)
+project(EvilIslands LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(SwARc_DIR "${CMAKE_CURRENT_SOURCE_DIR}/SwARc" CACHE PATH "")
+set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
+enable_testing()
+add_subdirectory("${SwARc_DIR}" swarc)
+
+recomp_add_lifted(ei_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+
+add_library(recomp_dmusic SHARED runtime/dmusic.cpp)
+target_include_directories(recomp_dmusic PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/SwARc/platforms/win32/src ${CMAKE_CURRENT_SOURCE_DIR}/SwARc/src)
+target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
+
+add_executable(evilislands src/main.cpp $<TARGET_OBJECTS:ei_lifted>)
+target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original")
+target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink recomp_dsound recomp_d3d7 recomp_dinput recomp_dmusic)
