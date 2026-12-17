@@ -43,3 +43,20 @@ is a 1024-byte ring (`& 0x3FF`), copy source `pos - dist - 1`.
 - flag 1: length, then distance, each a prefix code (`codec.py` `_length`,
   `_distance`; lengths 2..226, distances 0..0x1561).
 
+### scenario.sav contents
+
+Sections back to back, each a blob: u16 `size << 1`, or u32
+`size << 1 | 1` above 30000 bytes (0x4A5250 writes, 0x4A51C0 reads).
+
+1. Campaign (0x4A8560 / reader 0x4A8310): an element tree
+   (`tree.py`; u8 tag, size as above, payload; chunk reader 0x409070,
+   0x409EA0). Tag 2 lists objects by 32-bit id, each with a raw record:
+   - five traders (Gipat, spells, Kania, Hadagan, Jun): stock lists of
+     item and spell names;
+   - the travelling party (zone id first, `gz1g`): the hero ("Human
+     Hero", prototype `unhuma`), a raw dump of the game's unit structures
+     (floats, counts, and heap/stack pointers mixed in).
+2. Interface (0x5F85C0 / 0x5F8420): quest ids (`zt7`, `q0g`), the message
+   log text with colour codes (0x07 'C' + RGB), ...
+3. A blob from 0x7AFDF8, then the camera (0x410C10 on 0x79B2A8).
+
