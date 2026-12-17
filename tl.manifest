@@ -1,0 +1,7 @@
+# Lift overrides for 3dfpfpu.dll (the game's software T&L), in its preferred
+# base (0x10000000; lifted at 0x11000000). Kept apart from lifter.manifest,
+# which is read for every module: 2dintmmx.dll has the same preferred base.
+# replace: native C++ in src/tl/ defines f_<VA>; the lifted body stays as
+# f_<VA>_lifted (the reference, and the fallback outside the native code's
+# exact range).
+replace 10003220 TlTransformSoa4   # vtable slot 14

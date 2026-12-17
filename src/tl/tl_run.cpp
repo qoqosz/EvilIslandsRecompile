@@ -1,0 +1,114 @@
+// Dispatch and the checked mode of the native T&L replacements (tl.h).
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "tl/tl.h"
+
+namespace recomp::tl {
+namespace {
+
+bool EnvFlag(const char* name, bool def) {
+  const char* v = std::getenv(name);
+  return v && *v ? *v != '0' : def;
+}
+
+struct Stats {
+  uint64_t calls = 0, mismatches = 0;
+};
+
+std::map<std::string, Stats>& AllStats() {
+  static std::map<std::string, Stats> s;
+  return s;
+}
+
+void PrintStats() {
+  for (const auto& [name, s] : AllStats())
+    std::fprintf(stderr, "tl check: %s: %" PRIu64 " calls, %" PRIu64 " mismatches\n",
+                 name.c_str(), s.calls, s.mismatches);
+}
+
+// What a caller can see of the CPU after the call (tl.h).
+struct Visible {
+  uint32_t regs[6];  // eax, ebx, esp, ebp, esi, edi
+  uint16_t sw, tw;
+  uint32_t top;
+};
+
+Visible See(const Ctx& c) {
+  return {{c.eax, c.ebx, c.esp, c.ebp, c.esi, c.edi},
+          uint16_t(x87::StatusWord(c.fpu) & ~0x0222u),  // but C1, PE, DE
+          x87::TagWord(c.fpu),
+          c.fpu.top};
+}
+
+void Report(const char* name, uint64_t call, const char* what, uint32_t at, uint32_t native,
+            uint32_t lifted) {
+  float fn, fl;
+  std::memcpy(&fn, &native, 4);
+  std::memcpy(&fl, &lifted, 4);
+  std::fprintf(stderr,
+               "tl check: %s call %" PRIu64 ": %s at %08X: native %08X (%g), lifted %08X (%g)\n",
+               name, call, what, at, native, double(fn), lifted, double(fl));
+}
+
+void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes,
+             int nwrites) {
+  static bool registered = (std::atexit(PrintStats), true);
+  (void)registered;
+  Stats& st = AllStats()[name];
+  const uint64_t call = st.calls++;
+  if ((call & (call - 1)) == 0 && call >= 1024)  // progress: at 1024, 2048, 4096, ...
+    std::fprintf(stderr, "tl check: %s: %" PRIu64 " calls, %" PRIu64 " mismatches so far\n", name,
+                 call, st.mismatches);
+  std::vector<std::vector<uint8_t>> before(static_cast<size_t>(nwrites)), after(static_cast<size_t>(nwrites));
+  for (int i = 0; i < nwrites; i++)
+    before[i].assign(g_guest_base + writes[i].addr,
+                     g_guest_base + writes[i].addr + writes[i].len);
+  const Ctx entry = c;
+  native(c);
+  const Visible vn = See(c);
+  for (int i = 0; i < nwrites; i++) {
+    after[i].assign(g_guest_base + writes[i].addr,
+                    g_guest_base + writes[i].addr + writes[i].len);
+    std::memcpy(g_guest_base + writes[i].addr, before[i].data(), writes[i].len);
+  }
+  c = entry;
+  lifted(c);
+  const Visible vl = See(c);
+  int reported = 0;
+  auto report = [&](const char* what, uint32_t at, uint32_t n, uint32_t l) {
+    if (st.mismatches < 20 && reported < 4) Report(name, call, what, at, n, l);
+    ++reported;
+  };
+  for (int i = 0; i < nwrites; i++)
+    for (uint32_t off = 0; off < writes[i].len; off += 4) {
+      uint32_t n = 0, l = 0;
+      const uint32_t k = std::min(4u, writes[i].len - off);
+      std::memcpy(&n, after[i].data() + off, k);
+      std::memcpy(&l, g_guest_base + writes[i].addr + off, k);
+      if (n != l) report("memory", writes[i].addr + off, n, l);
+    }
+  static const char* kRegs[] = {"eax", "ebx", "esp", "ebp", "esi", "edi"};
+  for (int i = 0; i < 6; i++)
+    if (vn.regs[i] != vl.regs[i]) report(kRegs[i], 0, vn.regs[i], vl.regs[i]);
+  if (vn.sw != vl.sw) report("x87 status", 0, vn.sw, vl.sw);
+  if (vn.tw != vl.tw || vn.top != vl.top) report("x87 tags/top", 0, vn.tw, vl.tw);
+  if (reported) ++st.mismatches;
+}
+
+}  // namespace
+
+void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites) {
+  static const bool on = EnvFlag("EVILISLANDS_TL_NATIVE", true);
+  static const bool check = EnvFlag("EVILISLANDS_TL_CHECK", false);
+  // The guest's own mode (tl.h); anything else is the lifted body's.
+  if (!on || c.fpu.cw != 0x027F) return lifted(c);
+  if (check) return Checked(c, name, native, lifted, writes, nwrites);
+  native(c);
+}
+
+}  // namespace recomp::tl
