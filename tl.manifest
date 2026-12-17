@@ -7,3 +7,7 @@
 replace 10003220 TlTransformSoa4   # vtable slot 14
 replace 100072C0 TlTransformOutcode   # vtable slot 18
 replace 1000C480 TlRescaleRecords     # vtable slot 34
+replace 1000D910 TlLightVertices      # vtable slot 40
+replace 1000C850 TlDepthAlpha         # vtable slot 35
+replace 1000CC80 TlLerpVertex         # vtable slot 38
+replace 10005AE0 TlTransformSoaOutcode  # vtable slot 9

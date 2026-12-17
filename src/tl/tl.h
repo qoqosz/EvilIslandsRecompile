@@ -59,7 +59,7 @@ inline bool Finite(double d) { return std::isfinite(d); }
 // A value the guest's FST m32 stores without raising OE or UE: it rounds
 // to a finite float, and is zero or at least the smallest normal float
 // before rounding (so neither tininess rule calls it tiny).
-inline bool Fits(double d) {
+[[gnu::always_inline]] inline bool Fits(double d) {
   return std::isfinite(float(d)) && (d == 0 || std::fabs(d) >= 0x1p-126);
 }
 
