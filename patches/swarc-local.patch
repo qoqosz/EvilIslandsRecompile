@@ -84,6 +84,23 @@ index 0a35722..ab52f8c 100644
  ## Miles 6.5e digital reverb
  Implemented by runtime/audio/digital_reverb; checked bit for bit by
  recomp_add_digital_reverb_test.
+diff --git a/platforms/win32/src/win32/advapi32.cpp b/platforms/win32/src/win32/advapi32.cpp
+index 2b4ea5b..606585a 100644
+--- a/platforms/win32/src/win32/advapi32.cpp
++++ b/platforms/win32/src/win32/advapi32.cpp
+@@ -287,6 +287,12 @@ HLE("ole32.dll", IIDFromString, 2) {
+   return 0;
+ }
+ 
++// ---- comctl32 (imported by ordinal) -----------------------------------------
++
++// InitCommonControls: registers the common control classes, which nothing
++// here creates; MFC calls it before registering its own control classes.
++HLE_NAMED("comctl32.dll", "#17", InitCommonControls, 0) { return 0; }
++
+ // ---- oleaut32 (imported by ordinal) -----------------------------------------
+ 
+ HLE_NAMED("oleaut32.dll", "#2", SysAllocString, 1) {
 diff --git a/platforms/win32/src/win32/binkw32.cpp b/platforms/win32/src/win32/binkw32.cpp
 index 907ecda..c032ef0 100644
 --- a/platforms/win32/src/win32/binkw32.cpp
@@ -2939,8 +2956,27 @@ index d09f448..2ad5144 100644
  }  // namespace
  
  bool MilesDriverOpen() {
+diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
+index b95bb79..e6276df 100644
+--- a/platforms/win32/src/win32/process.h
++++ b/platforms/win32/src/win32/process.h
+@@ -53,6 +53,14 @@ struct GameConfig : recomp::GameConfig {
+   };
+   Fullscreen fullscreen = Fullscreen::Desktop;
+ 
++  // Host window size in points per game pixel, for windows (Fullscreen::
++  // Window and windowed games). 0: one host pixel per game pixel, which
++  // on a high-density display (2 pixels per point) is a window of half
++  // the size. 1: the game's size in points, scaled up by the presenter.
++  // <ID>_WINDOW_SCALE=<factor> overrides it; automated runs
++  // (<ID>_BACKGROUND) default to 0.
++  float window_scale = 0;
++
+   // Video memory DirectDraw reports, in MB. Games pick detail settings
+   // from it; a game's best profile may need more than the default.
+   uint32_t video_memory_mb = 64;
 diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
-index 4aa597a..d23f536 100644
+index 4aa597a..23fd465 100644
 --- a/platforms/win32/src/win32/user32_input.cpp
 +++ b/platforms/win32/src/win32/user32_input.cpp
 @@ -8,6 +8,7 @@
@@ -2951,7 +2987,33 @@ index 4aa597a..d23f536 100644
  #include <map>
  #include <mutex>
  #include <string>
-@@ -531,6 +532,147 @@ HLE("user32.dll", wsprintfA, kCdecl) {
+@@ -350,15 +351,19 @@ HLE("user32.dll", LoadImageA, 6) {
+   WarnF("LoadImageA: bitmap resource %X not read; returning a handle\n", name);
+   return next += 0x10;
+ }
+-HLE("user32.dll", SetCursor, 1) {
+-  static uint32_t cur = 0;
+-  uint32_t old = cur;
+-  cur = Arg(c, 0);
+-  return old;
+-}
++std::atomic<uint32_t> g_cursor{0};  // the HCURSOR SetCursor set last
++HLE("user32.dll", SetCursor, 1) { return g_cursor.exchange(Arg(c, 0)); }
++HLE("user32.dll", GetCursor, 0) { return g_cursor.load(); }
+ 
+ HLE("user32.dll", MessageBeep, 1) { return 1; }
+ 
++// WinHelpA(hwnd, help_file, command, data): there is no help viewer, as
++// on Windows without WinHlp32: FALSE.
++HLE("user32.dll", WinHelpA, 4) {
++  WarnF("WinHelpA(%s, %X): no help viewer\n", Arg(c, 1) ? GStr(Arg(c, 1)).c_str() : "", Arg(c, 2));
++  return 0;
++}
++
+ // MessageBox(hwnd, text, caption, type) as a host dialog with the Win32
+ // buttons, default button and icon; returns the ID of the button chosen.
+ // Background runs log it and take the default button.
+@@ -531,6 +536,147 @@ HLE("user32.dll", wsprintfA, kCdecl) {
    return uint32_t(r.size());
  }
  
@@ -3100,7 +3162,7 @@ index 4aa597a..d23f536 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..c6a7c46 100644
+index d72bda4..9da2e59 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,6 +26,7 @@
@@ -3129,7 +3191,50 @@ index d72bda4..c6a7c46 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -858,20 +868,124 @@ void InjectTestFocus() {
+@@ -607,7 +617,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+ }
+ 
+ // Writes a guest MSG.
++// The last message the thread retrieved (GetMessageTime/GetMessagePos).
++thread_local Msg t_last_msg{};
++
+ void PutMsg(uint32_t va, const Msg& m) {
++  t_last_msg = m;
+   Wr32(va + 0, m.hwnd);
+   Wr32(va + 4, m.msg);
+   Wr32(va + 8, m.wparam);
+@@ -664,11 +678,29 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+   return f;
+ }
+ 
++// GameConfig::window_scale, or <ID>_WINDOW_SCALE. Automated runs
++// (<ID>_BACKGROUND) default to 0, as they default to a window: their
++// scripted pointer positions are in host window points.
++float WindowScale() {
++  static const float k = [] {
++    const char* e = Env("WINDOW_SCALE");
++    if (!e || !*e) return Background() ? 0.0f : Game().window_scale;
++    char* end = nullptr;
++    float v = std::strtof(e, &end);
++    if (end == e || *end || !(v >= 0) || v > 16) FatalF("WINDOW_SCALE=%s: expected 0..16", e);
++    return v;
++  }();
++  return k;
++}
++
+ // Game sizes (screens, modes, client areas) are pixels; SDL sizes host
+ // windows in points, which differ on a scaled desktop. Windows are
+ // created with high pixel density, so a client of w x h pixels is a host
+-// window of w x h pixels at w / d x h / d points.
++// window of w x h pixels at w / d x h / d points; with a window scale k,
++// w * k x h * k points (the presenter scales the frame to fit, and
++// pointer positions map back through MapToClient).
+ int ToPoints(SDL_Window* sdl, int px) {
++  if (float k = WindowScale(); k > 0) return std::max(int(std::lround(float(px) * k)), 1);
+   float d = sdl ? SDL_GetWindowPixelDensity(sdl) : g_desktop_density;
+   if (!(d > 0)) d = 1;
+   return std::max(int(std::lround(float(px) / d)), 1);
+@@ -858,20 +890,124 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -3258,7 +3363,7 @@ index d72bda4..c6a7c46 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +996,36 @@ void InjectTestInput() {
+@@ -882,82 +1018,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -3365,7 +3470,7 @@ index d72bda4..c6a7c46 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1036,11 @@ void InjectTestInput() {
+@@ -968,6 +1058,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -3377,7 +3482,7 @@ index d72bda4..c6a7c46 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1086,6 +1159,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1181,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -3400,7 +3505,7 @@ index d72bda4..c6a7c46 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1187,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1209,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -3408,7 +3513,7 @@ index d72bda4..c6a7c46 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1241,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1263,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -3425,7 +3530,7 @@ index d72bda4..c6a7c46 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1314,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1336,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -3434,7 +3539,7 @@ index d72bda4..c6a7c46 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1326,6 +1426,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1448,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -3442,7 +3547,7 @@ index d72bda4..c6a7c46 100644
    return 1;
  }
  
-@@ -1583,7 +1684,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1706,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -3451,7 +3556,20 @@ index d72bda4..c6a7c46 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -2133,12 +2234,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -1734,6 +1857,12 @@ HLE("user32.dll", GetMessageA, 4) {
+   return m.msg == WM_QUIT ? 0 : 1;
+ }
+ 
++// Time and screen position of the last message retrieved by this thread.
++HLE("user32.dll", GetMessageTime, 0) { return t_last_msg.time; }
++HLE("user32.dll", GetMessagePos, 0) {
++  return (uint32_t(uint16_t(t_last_msg.ptx))) | (uint32_t(uint16_t(t_last_msg.pty)) << 16);
++}
++
+ HLE("user32.dll", PostMessageA, 4) {
+   uint32_t hwnd = Arg(c, 0);
+   if (!hwnd) {
+@@ -2133,12 +2262,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -3465,7 +3583,7 @@ index d72bda4..c6a7c46 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2395,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2423,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -3490,7 +3608,7 @@ index d72bda4..c6a7c46 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2420,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2448,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  

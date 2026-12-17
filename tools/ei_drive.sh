@@ -24,6 +24,11 @@ PIDF="$D/pid"
 case "${1:-}" in
 start)
   "$0" stop >/dev/null 2>&1
+  # Keep earlier sessions' replays (replay-<start time>.txt); drop the rest.
+  if [ -s "$D/replay.txt" ] && [ -f "$D/t0" ]; then
+    mkdir -p "$D.replays"
+    cp "$D/replay.txt" "$D.replays/replay-$(cut -d. -f1 "$D/t0").txt"
+  fi
   rm -rf "$D"
   mkdir -p "$D/shots"
   if [ -n "${2:-}" ]; then cp "$2" "$IN"; else : > "$IN"; fi

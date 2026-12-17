@@ -116,10 +116,27 @@
   `AIL_set_sample_volume(0)` warning is gone. Dev aid `<ID>_AUDIO_DUMP`
   writes the device output. Test: `tools/check_music.py`.
 
+- Window size: `GameConfig::window_scale` (SwARc) sizes host windows in
+  points per game pixel; the game sets 1.0, so the 800x600 game is an
+  800x600-point window on any display (1600x1200 pixels on Retina, scaled
+  by the presenter) instead of 400x300 points. `EVILISLANDS_WINDOW_SCALE`
+  overrides it (0 = old pixel-for-pixel size); background/test runs keep 0
+  because their scripted pointer positions are window points.
+- HLE robustness: `GetCursor` (the game's error-dialog wrapper 0x4560D0
+  calls it), `GetMessageTime`/`GetMessagePos` (MFC message pump),
+  `InitCommonControls` (comctl32 #17), `WinHelpA` (FALSE, no viewer).
+  Remaining unhandled imports are referenced only from MFC library code
+  the game does not reach (`tools/check_hle.py`).
+- Found: the inventory/equipment screen exists only outside the zone
+  (between missions, per the game's own help text); in-zone HUD tooltips,
+  quest screen, minimap and info panels work.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.
+- SwARc ctest `pacing` (and once `write_watch`) can fail under heavy CPU
+  load right after a build; they pass when rerun.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).
 - GDI text/fills into memory-backed surface HDCs work and current menu/options/
   difficulty/tutorial UI renders fully; GDI bitmaps/icons, clipping regions,
