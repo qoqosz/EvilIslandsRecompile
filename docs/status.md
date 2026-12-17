@@ -174,6 +174,11 @@
   may use them. Inventory, character and trade screens still need visual
   checks against the original.
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
+- Tutorial progress in scripted drives: reached the ruins clearing, killed the
+  first wolf cub (pause + hover sword cursor, click), looted its claws
+  ("Podniosłeś: Pazury szczenięcia wilka"), healing tutorial page shown; quick
+  save `saveq` holds this state. Not yet reached: village, inventory/trade/
+  character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
 ## Next step
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
