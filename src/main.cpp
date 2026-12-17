@@ -62,6 +62,15 @@ int main(int argc, char** argv) {
 
   recomp::win32::GameConfig game;
   game.id = "evilislands";
+  // Crash reports: our version and commit, and names for the addresses they
+  // show (the lifter's function lists, found where this build was made).
+  game.version = EI_VERSION;
+  game.build_id = EI_GIT_HASH;
+#ifdef EI_ANALYSIS_DIR
+  for (const char* t : {"game.functions.tsv", "2dintmmx.dll.functions.tsv",
+                        "3dfpfpu.dll.functions.tsv"})
+    game.symbol_files.push_back(std::string(EI_ANALYSIS_DIR) + "/" + t);
+#endif
   if (const char* t = std::getenv("EVILISLANDS_TRACE")) recomp::g_trace = *t && *t != '0';
   game.guest_dir = "C:\\Program Files (x86)\\Evil Islands";
   game.exe_name = "game.exe";

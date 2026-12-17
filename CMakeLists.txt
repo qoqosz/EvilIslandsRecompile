@@ -26,12 +26,33 @@ target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
 set(EI_TL_SOURCES src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
 set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOMP_X87_FP_FLAGS}")
 
+# The commit the build was configured from (crash reports print it; "-dirty"
+# when the tree had uncommitted changes, "unknown" outside a git checkout).
+set(EI_GIT_HASH "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+                  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                  OUTPUT_VARIABLE _ei_hash OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+                  RESULT_VARIABLE _ei_rc)
+  if(_ei_rc EQUAL 0 AND _ei_hash)
+    set(EI_GIT_HASH "${_ei_hash}")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=no
+                    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE _ei_dirty OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(_ei_dirty)
+      set(EI_GIT_HASH "${EI_GIT_HASH}-dirty")
+    endif()
+  endif()
+endif()
+
 # The version reaches code through a generated header (build dir only).
 configure_file(src/ei_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/ei_gen/ei_version.h" @ONLY)
 
 add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp src/ei_cursor.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
 target_include_directories(evilislands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/ei_gen")
-target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original")
+target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original"
+                           EI_ANALYSIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/analysis/swarc")
 target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink recomp_dsound recomp_d3d7 recomp_dinput recomp_dmusic)
 
 # `cmake --build <dir> --target app` builds "Evil Islands.app" in the build

@@ -1,8 +1,28 @@
 diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
-index 2a8be39..0477c88 100644
+index 2a8be39..f1aecb5 100644
 --- a/ARCHITECTURE.md
 +++ b/ARCHITECTURE.md
-@@ -393,6 +393,18 @@ against the hardware):
+@@ -122,6 +122,19 @@ are the exception: changing those still recompiles every game.
+ - Logging (runtime/log.h) is in the base library recomp_log, under
+   everything else; the x86 runtime adds the guest state, backtraces and
+   crash file to FatalF through `g_fatal_report`.
++- Crash reports (x86/crash_report.{h,cpp}) explain themselves from three
++  always-on records: a ring of the last 256 HLE calls per guest thread
++  (written by `hle::CallThunk`: fixed storage, no locks, about 12 ns a
++  call, the clock is the arm64 virtual count register), snapshots of every
++  guest fault and raised exception taken before guest exception handling
++  runs (so the first fault is kept, not only the symptom), and the naming
++  of addresses (modules, the lifted function table, optional symbol
++  tables from `GameConfig::symbol_files`). Host frames are walked by hand
++  along the frame-pointer chain from the fault's ucontext, reading through
++  a pipe so a bad frame pointer ends the walk instead of faulting
++  (the stack of a guest thread is not a pthread's). Warnings are kept in a
++  ring in the log library. Context a platform or game adds goes through
++  `Process::crash_context` and `GameConfig::crash_context`.
+ 
+ Console platforms (on the PowerPC core first: src/ppc/ARCHITECTURE.md,
+ "Lifted modules") go one step further: a lifted module is a shared
+@@ -393,6 +406,18 @@ against the hardware):
  - FLD/FST m32/m64 of zero and normal values (FST rounding with RC, the
    result staying normal), and FCOM of zero and normal values (an integer
    compare of exponent and significand), inline;
@@ -21,7 +41,7 @@ index 2a8be39..0477c88 100644
  - fsin/fcos/fsincos: series in 128-bit fixed point, used only when the
    result is further than 2^-100 from any rounding boundary.
  
-@@ -458,8 +470,12 @@ doubles (x87.h, "host doubles"; lifter: EmitX87Double):
+@@ -458,8 +483,12 @@ doubles (x87.h, "host doubles"; lifter: EmitX87Double):
  - At the end the doubles are converted back and the normal write-back
    stores them.
  - Stores of a double do not exit: an m32 store outside float's normal
@@ -36,7 +56,7 @@ index 2a8be39..0477c88 100644
  
  Range. Every value a double holds is zero, or has a magnitude in
  [2^-511, 2^512). Such a value has at most 53 significand bits and is a
-@@ -837,8 +853,12 @@ game's back. What games see and what the host shows:
+@@ -837,8 +866,12 @@ game's back. What games see and what the host shows:
  - Modes (EnumDisplaySettings, ChangeDisplaySettings, DirectDraw's
    EnumDisplayModes; one list, `DisplayModeSizes()`): the classic 4:3 and
    5:4 sizes, common wide ones (1280x720 to 3840x2160) and the desktop's
@@ -50,7 +70,7 @@ index 2a8be39..0477c88 100644
  - Host fullscreen: a visible top-level window that covers the whole
    screen the game sees (a popup at a switched mode, a borderless window
    at the desktop's size, DirectDraw exclusive mode) goes fullscreen on
-@@ -853,12 +873,18 @@ game's back. What games see and what the host shows:
+@@ -853,12 +886,18 @@ game's back. What games see and what the host shows:
    compositor (Wayland emulates mode switches by scaling) never stretches
    it. The cursor clip and focus handling are those of any window: a
    clip is in the game's screen coordinates, whatever the host window's
@@ -71,6 +91,18 @@ index 2a8be39..0477c88 100644
    blit into the fitted rectangle; d3d9: a swap chain of the window's
    size, recreated with a device Reset when the window changes size).
    The bars appear when the mode's aspect differs from the screen's (4:3
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7e237d1..f2eebd2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -270,6 +270,7 @@ add_subdirectory(tools/lifter_x86)
+ # watchdog. A platform module loads the program and sets its hooks
+ # (x86/runtime.h).
+ add_library(recomp_x86 SHARED
++  src/x86/crash_report.cpp
+   src/x86/dispatch.cpp
+   src/x86/process.cpp
+   src/x86/hle.cpp
 diff --git a/cmake/host.cmake b/cmake/host.cmake
 index e30b55d..4e3ad30 100644
 --- a/cmake/host.cmake
@@ -2719,10 +2751,10 @@ index 125a80d..2fd142a 100644
  
  Prot ProtFromWin(uint32_t p) {
 diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
-index e5c3fd3..e40d86d 100644
+index e5c3fd3..4989092 100644
 --- a/platforms/win32/src/win32/kernel32_file.cpp
 +++ b/platforms/win32/src/win32/kernel32_file.cpp
-@@ -8,6 +8,7 @@
+@@ -8,9 +8,11 @@
  
  #include <dirent.h>
  #include <fcntl.h>
@@ -2730,7 +2762,30 @@ index e5c3fd3..e40d86d 100644
  #include <sys/stat.h>
  #include <unistd.h>
  
-@@ -813,6 +814,72 @@ HLE("kernel32.dll", GetDiskFreeSpaceExA, 4) {
++#include <atomic>
+ #include <cstdlib>
+ #include <cstring>
+ #include <map>
+@@ -335,8 +337,18 @@ HLE("kernel32.dll", DuplicateHandle, 7) {
+   return 1;
+ }
+ 
++// The last paths opened, for crash reports: what the program was loading
++// shows where it was (a level's files, a save). Fixed storage, no locks.
++constexpr int kRecentFiles = 24;
++char g_recent_files[kRecentFiles][200];
++std::atomic<uint64_t> g_recent_file_n{0};
++
+ // CreateFile(path, access, share, security, disposition, flags, template).
+ uint32_t CreateFile(Ctx& c, const std::string& gpath) {
++  {
++    char* slot = g_recent_files[g_recent_file_n.fetch_add(1, std::memory_order_relaxed) % kRecentFiles];
++    std::snprintf(slot, sizeof g_recent_files[0], "%s", gpath.c_str());
++  }
+   uint32_t access = uint32_t(Arg(c, 1)), disp = uint32_t(Arg(c, 4));
+   std::string path = HostPath(gpath);
+   bool write = access & 0x40000000;  // GENERIC_WRITE
+@@ -813,6 +825,82 @@ HLE("kernel32.dll", GetDiskFreeSpaceExA, 4) {
    return 1;
  }
  
@@ -2801,6 +2856,16 @@ index e5c3fd3..e40d86d 100644
 +}
 +
  }  // namespace
++
++// Crash reports: the paths opened last, oldest first.
++void DumpRecentFiles(void (*emit)(const char* line)) {
++  const uint64_t n = g_recent_file_n.load(std::memory_order_relaxed);
++  for (uint64_t i = n > kRecentFiles ? n - kRecentFiles : 0; i < n; i++) {
++    char b[240];
++    std::snprintf(b, sizeof b, "recent file open: %s", g_recent_files[i % kRecentFiles]);
++    emit(b);
++  }
++}
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/kernel32_misc.cpp b/platforms/win32/src/win32/kernel32_misc.cpp
@@ -3198,6 +3263,36 @@ index fe5f376..7a8ba28 100644
 +
  }  // namespace
  }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/kernel32_seh.cpp b/platforms/win32/src/win32/kernel32_seh.cpp
+index d759b5f..cda437a 100644
+--- a/platforms/win32/src/win32/kernel32_seh.cpp
++++ b/platforms/win32/src/win32/kernel32_seh.cpp
+@@ -15,6 +15,7 @@
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/seh64.h"
++#include "x86/crash_report.h"
+ #include "x86/lifted.h"
+ 
+ namespace recomp::hle {
+@@ -120,9 +121,17 @@ HLE64("kernel32.dll", RaiseException, 4) {
+   uint32_t eip = Rd32(c.esp);  // return address: where Windows reports it
+   uint32_t params[15] = {};
+   for (uint32_t i = 0; i < std::min<uint32_t>(n, 15); i++) params[i] = Rd32(args + 4 * i);
++  // The report's list of faults and exceptions: this one's outcome is
++  // "unwound" unless the handler continued (a fatal never gets here).
++  struct Outcome {
++    crash::FaultRecord* rec;
++    crash::FaultState state = crash::FaultState::Unwound;
++    ~Outcome() { crash::FaultDone(rec, state); }
++  } outcome{crash::RecordRaise(c, code, flags, eip, params, n)};
+   if (!DispatchException(c, code, flags & kExceptionNoncontinuable, n, params, eip))
+     FatalF("unhandled guest exception %08X raised from %08X (params %u: %08X %08X)",
+            code, eip, n, params[0], params[1]);
++  outcome.state = crash::FaultState::Continued;
+   return c.eax;
+ }
+ 
 diff --git a/platforms/win32/src/win32/mss32.cpp b/platforms/win32/src/win32/mss32.cpp
 index d09f448..dcabbf3 100644
 --- a/platforms/win32/src/win32/mss32.cpp
@@ -3812,18 +3907,81 @@ index d09f448..dcabbf3 100644
  
  bool MilesDriverOpen() {
 diff --git a/platforms/win32/src/win32/process.cpp b/platforms/win32/src/win32/process.cpp
-index 78e8890..b2d63da 100644
+index 78e8890..1dc48c0 100644
 --- a/platforms/win32/src/win32/process.cpp
 +++ b/platforms/win32/src/win32/process.cpp
-@@ -8,6 +8,7 @@
+@@ -5,10 +5,15 @@
+ 
+ #include <algorithm>
+ #include <cstring>
++#include <fstream>
++#include <sstream>
  #include <mutex>
  #include <set>
  
 +#include "runtime/gfx/present.h"
++#include "runtime/env.h"
  #include "runtime/log.h"
++#include "x86/crash_report.h"
  #include "win32/hle.h"
  #include "win32/kernel32_state.h"
-@@ -179,6 +180,7 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+ #include "win32/user32_window.h"
+@@ -17,6 +22,7 @@ namespace recomp {
+ 
+ namespace hle {
+ bool RaiseAccessViolation(Ctx& c, bool write, uint32_t addr);
++void DumpRecentFiles(void (*emit)(const char* line));
+ }
+ 
+ Win32Process* g_win32 = nullptr;
+@@ -174,11 +180,54 @@ void MapModule(Module& m) {
+   m.stale = false;
+ }
+ 
++// Crash report context of the platform (Process::crash_context): the
++// command line the guest sees, the display settings, the string values of
++// the registry file (the game's saved settings: resolution and so on).
++void CrashContext(void (*emit)(const char* line)) {
++  const Win32Process& w = *g_win32;
++  char b[512];
++  std::snprintf(b, sizeof b, "guest command line: %s %s", w.game.exe_name.c_str(),
++                w.game_args.c_str());
++  emit(b);
++  const char* fs[] = {"window", "desktop", "exclusive"};
++  const char* env = Env("FULLSCREEN");
++  std::snprintf(b, sizeof b, "fullscreen mode: %s%s%s  window scale %g  max fps %g",
++                fs[int(w.game.fullscreen)], env ? " (env override " : "", env ? env : "",
++                double(w.game.window_scale), double(w.game.max_fps));
++  emit(b);
++  hle::DumpRecentFiles(emit);
++  std::ifstream f(DataDir() + "/registry.txt");
++  std::string line, key;
++  int n = 0;
++  while (std::getline(f, line) && n < 80) {
++    if (line.empty()) continue;
++    if (line[0] == '[') {
++      key = line.substr(1, line.size() - 2);
++      continue;
++    }
++    std::istringstream in(line);
++    std::string name, type, hex;
++    std::getline(in, name, '\t');
++    std::getline(in, type, '\t');
++    std::getline(in, hex);
++    if (type != "1" || hex.size() > 240) continue;  // REG_SZ, short ones
++    std::string val;
++    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
++      int ch = int(std::strtol(hex.substr(i, 2).c_str(), nullptr, 16));
++      if (ch) val += char(ch);
++    }
++    std::snprintf(b, sizeof b, "registry %s\\%s = %s", key.c_str(), name.c_str(), val.c_str());
++    emit(b);
++    n++;
++  }
++}
++
+ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+                const std::string& game_dir, const std::string& game_args) {
    g_win32 = new Win32Process;
    Win32Process& w = *g_win32;
    w.game = game;
@@ -3831,14 +3989,25 @@ index 78e8890..b2d63da 100644
    Process& p = StartProcess(game, game_dir, PeImage::IsX64File(exe_path));
    p.thread_init = InitTeb;
    p.thread_exit = FinishThread;
-@@ -186,6 +188,7 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+@@ -186,6 +235,8 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
      return hle::RaiseAccessViolation(c, write, uint32_t(addr));
    };
    p.pump_events = PumpHostEvents;
 +  p.service = ServiceHost;
++  p.crash_context = CrashContext;
    w.game_args = game_args;
    std::string err;
    if (!w.img.Load(exe_path, p.mem, &err, 0, hle::ImportThunk))
+@@ -238,6 +289,9 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+   p.code.push_back(TextOf(w.img));
+   for (const Module& m : w.modules) p.code.push_back(TextOf(m.img));
+   InitDispatch();
++  crash::AddModule(game.exe_name.c_str(), w.img.image_base, w.img.image_size);
++  for (const Module& m : w.modules)
++    crash::AddModule(m.name.c_str(), m.img.image_base, m.img.image_size);
+   for (const Module& m : w.modules) {
+     // A DLL lifted at another base, or not at all, has no functions here.
+     if (m.img.entry && !IsLifted(m.img.entry))
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
 index b95bb79..6e001fb 100644
 --- a/platforms/win32/src/win32/process.h
@@ -6244,6 +6413,968 @@ index 21b7d41..a73650b 100644
  // Creates the device for `w` on ChosenBackend(); fatal if that fails.
  std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w);
  
+diff --git a/src/runtime/log.cpp b/src/runtime/log.cpp
+index ebc39d2..d8db790 100644
+--- a/src/runtime/log.cpp
++++ b/src/runtime/log.cpp
+@@ -3,7 +3,10 @@
+ 
+ #include "runtime/log.h"
+ 
++#include <atomic>
++#include <chrono>
+ #include <cstdarg>
++#include <cstring>
+ #include <cstdio>
+ #include <cstdlib>
+ 
+@@ -24,12 +27,44 @@ void FatalF(const char* fmt, ...) {
+   std::_Exit(3);
+ }
+ 
++namespace {
++// The ring of recent warnings. A slot is claimed with one atomic add and
++// filled without a lock; a reader that races a writer may see a torn
++// message, which is acceptable for a crash report.
++struct WarnSlot {
++  char msg[240];
++  std::atomic<int64_t> t_ns{0};
++};
++WarnSlot g_warn[kRecentWarnings];
++std::atomic<uint64_t> g_warn_n{0};
++int64_t NowNs() {
++  return std::chrono::duration_cast<std::chrono::nanoseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++}  // namespace
++
++void ForEachRecentWarning(void (*fn)(double, const char*, void*), void* arg) {
++  const uint64_t n = g_warn_n.load(std::memory_order_acquire);
++  const int64_t now = NowNs();
++  for (uint64_t i = n > kRecentWarnings ? n - kRecentWarnings : 0; i < n; i++) {
++    const WarnSlot& s = g_warn[i % kRecentWarnings];
++    int64_t t = s.t_ns.load(std::memory_order_relaxed);
++    if (t) fn(double(now - t) / 1e9, s.msg, arg);
++  }
++}
++
+ void WarnF(const char* fmt, ...) {
+-  std::fprintf(stderr, "warning: ");
++  char msg[240];
+   va_list ap;
+   va_start(ap, fmt);
+-  std::vfprintf(stderr, fmt, ap);
++  std::vsnprintf(msg, sizeof msg, fmt, ap);
+   va_end(ap);
++  WarnSlot& s = g_warn[g_warn_n.fetch_add(1, std::memory_order_relaxed) % kRecentWarnings];
++  s.t_ns.store(0, std::memory_order_relaxed);
++  std::memcpy(s.msg, msg, sizeof msg);
++  s.t_ns.store(NowNs(), std::memory_order_relaxed);
++  std::fprintf(stderr, "warning: %s", msg);
+ }
+ 
+ void TraceF(const char* fmt, ...) {
+diff --git a/src/runtime/log.h b/src/runtime/log.h
+index d961619..57b30bc 100644
+--- a/src/runtime/log.h
++++ b/src/runtime/log.h
+@@ -12,6 +12,12 @@ extern bool g_trace;
+ // FatalF prints the message and exits.
+ extern void (*g_fatal_report)(const char* msg);
+ 
++// The last kRecentWarnings messages of WarnF (oldest first), kept for crash
++// reports. fn gets each message's age in seconds. Never blocks, no
++// allocation: usable from a fatal path.
++inline constexpr int kRecentWarnings = 50;
++void ForEachRecentWarning(void (*fn)(double age_s, const char* msg, void* arg), void* arg);
++
+ [[noreturn]] void FatalF(const char* fmt, ...)
+     __attribute__((format(printf, 1, 2)));
+ void WarnF(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+diff --git a/src/runtime/platform.cpp b/src/runtime/platform.cpp
+index 9e138ab..9ab6c2e 100644
+--- a/src/runtime/platform.cpp
++++ b/src/runtime/platform.cpp
+@@ -95,6 +95,8 @@ FaultContext ReadFaultContext(const void* uc) {
+   f.write = (g[REG_ERR] & 2) != 0;  // page-fault error code: W/R bit
+   f.pc = uintptr_t(g[REG_RIP]);
+   f.caller = *reinterpret_cast<const uintptr_t*>(g[REG_RSP]);
++  f.fp = uintptr_t(g[REG_RBP]);
++  f.sp = uintptr_t(g[REG_RSP]);
+ #elif defined(__APPLE__) && defined(__aarch64__)
+   const auto& es = u->uc_mcontext->__es;
+   const auto& ss = u->uc_mcontext->__ss;
+@@ -103,10 +105,14 @@ FaultContext ReadFaultContext(const void* uc) {
+   f.write = (es.__esr >> 6) & 1;
+   f.pc = uintptr_t(ss.__pc);
+   f.caller = uintptr_t(ss.__lr);
++  f.fp = uintptr_t(ss.__fp);
++  f.sp = uintptr_t(ss.__sp);
+ #elif defined(__linux__) && defined(__aarch64__)
+   const mcontext_t& m = u->uc_mcontext;
+   f.pc = uintptr_t(m.pc);
+   f.caller = uintptr_t(m.regs[30]);
++  f.fp = uintptr_t(m.regs[29]);
++  f.sp = uintptr_t(m.sp);
+   // The kernel adds the fault's ESR as a record (esr_context, magic
+   // ESR_MAGIC) to the list in __reserved, which ends with a zero magic.
+   // A data abort's (EC 0x24 lower EL, 0x25 same EL) ISS bit 6 is WnR.
+@@ -135,6 +141,8 @@ FaultContext ReadFaultContext(const void* uc) {
+   f.write = (es.__err & 2) != 0;
+   f.pc = uintptr_t(ss.__rip);
+   f.caller = *reinterpret_cast<const uintptr_t*>(ss.__rsp);
++  f.fp = uintptr_t(ss.__rbp);
++  f.sp = uintptr_t(ss.__rsp);
+ #else
+ // The x86 core needs the fault's kind and where it was (guest exception
+ // dispatch): without them guest faults would read as reads at pc 0.
+diff --git a/src/runtime/platform.h b/src/runtime/platform.h
+index 101eff8..f48276f 100644
+--- a/src/runtime/platform.h
++++ b/src/runtime/platform.h
+@@ -100,6 +100,10 @@ struct FaultContext {
+   // registers show it: [sp] on x86-64 at a call through null, the link
+   // register on arm64. 0 when unknown.
+   uintptr_t caller = 0;
++  // Frame pointer (x29, rbp) and stack pointer at the fault, for a manual
++  // frame walk from the faulting frame (the unwinder of some hosts does not
++  // continue past a signal frame).
++  uintptr_t fp = 0, sp = 0;
+ };
+ FaultContext ReadFaultContext(const void* uc);
+ 
+diff --git a/src/x86/crash_report.cpp b/src/x86/crash_report.cpp
+new file mode 100644
+index 0000000..6d874c7
+--- /dev/null
++++ b/src/x86/crash_report.cpp
+@@ -0,0 +1,711 @@
++// Crash report contents (x86/crash_report.h): the HLE call rings, the
++// fault snapshots, address naming, and the text of the report itself. It
++// runs in a dying process, possibly inside a signal handler on a damaged
++// heap: the recording side is lock-free over static storage, and the
++// reading side takes no locks (ForEachGuestThread gives up instead).
++
++#include "x86/crash_report.h"
++
++#include <cxxabi.h>
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cctype>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <fstream>
++#include <map>
++#include <string>
++#include <vector>
++
++#if defined(__APPLE__)
++#include <crt_externs.h>
++#endif
++
++#include "runtime/env.h"
++#include "runtime/log.h"
++#include "runtime/platform.h"
++#include "x86/hle.h"
++#include "x86/runtime.h"
++#include "x86/watchdog.h"
++
++namespace recomp::crash {
++
++thread_local HleRing* t_hle_ring = nullptr;
++bool g_crash_test_armed = false;
++
++namespace {
++
++constexpr int kMaxRings = 128;
++std::atomic<HleRing*> g_rings[kMaxRings];
++std::atomic<int> g_ring_count{0};
++
++// Marks a thread's ring reusable when the thread ends.
++struct RingOwner {
++  ~RingOwner() {
++    if (t_hle_ring) t_hle_ring->state.store(0, std::memory_order_release);
++  }
++};
++thread_local RingOwner t_ring_owner;
++
++constexpr int kFaultRing = 64;
++constexpr int kStackWords = 64;
++constexpr int kChain = 32;
++constexpr int kHostFrames = 64;
++
++}  // namespace
++
++struct FaultRecord {
++  std::atomic<uint8_t> state{uint8_t(FaultState::Free)};
++  uint64_t seq = 0;
++  uint64_t t_ns = 0;
++  uint32_t tid = 0;
++  char kind[16] = {};   // SIGSEGV, SIGBUS, RaiseException
++  uint32_t code = 0;    // exception code (RaiseException)
++  uint32_t flags = 0;
++  uint64_t addr = 0;    // faulting address (guest if guest_mem), params[1]
++  uint64_t params[2] = {};
++  uint32_t nparams = 0;
++  bool write = false, guest_mem = false, x64 = false, have_regs = false;
++  uint64_t eip = 0;     // RaiseException: where Windows reports it
++  uintptr_t host_pc = 0, host_lr = 0;
++  const char* in_hle = nullptr;  // the import the thread was inside
++  uint64_t reg[16] = {};         // rax rcx rdx rbx rsp rbp rsi rdi r8..r15
++  uint32_t eflags = 0;
++  int nstack = 0;
++  uint64_t stack[kStackWords];
++  int nchain = 0;
++  uint64_t chain_frame[kChain], chain_ret[kChain];
++  int nhost = 0;
++  uintptr_t host[kHostFrames];
++};
++
++namespace {
++
++FaultRecord g_faults[kFaultRing];
++std::atomic<uint64_t> g_fault_seq{0};
++
++// Host time in the CPU's own ticks (the cheapest clock: one register read
++// on arm64, where the generic timer's virtual count is readable from user
++// mode; the compiler's register-read intrinsic, not inline asm);
++// TicksToNs converts when a report is written.
++#if defined(__aarch64__)
++inline uint64_t TimeNow() { return __builtin_arm_rsr64("CNTVCT_EL0"); }
++double TicksToNs(uint64_t ticks) {
++  static const double hz = double(__builtin_arm_rsr64("CNTFRQ_EL0"));
++  return double(ticks) * 1e9 / hz;
++}
++#else
++inline uint64_t TimeNow() { return platform::MonotonicNs(); }
++double TicksToNs(uint64_t ticks) { return double(ticks); }
++#endif
++uint64_t g_start_ns = 0;  // ticks
++
++// ---- host frames ----------------------------------------------------------
++// Reads n bytes at p without faulting: a write() of them into a pipe fails
++// with EFAULT on unmapped memory. (Frame walks cannot trust a stack range:
++// guest threads run on host stacks the runtime made itself.)
++int g_probe_pipe[2] = {-1, -1};
++bool SafeRead(const void* p, void* out, size_t n) {
++  if (g_probe_pipe[1] < 0) return false;
++  if (write(g_probe_pipe[1], p, n) != ssize_t(n)) return false;
++  return read(g_probe_pipe[0], out, n) == ssize_t(n);
++}
++
++// pc, then the frame records from fp up (the frame pointer chain: the
++// previous fp at [fp], the return address at [fp + 8]); lr (the link
++// register, 0 on x86-64) is added first if no frame record has it, which
++// is the caller of a function that has not built its frame yet. A garbage
++// fp ends the walk: it must be aligned, climb, and point at readable memory.
++int WalkFrames(uintptr_t pc, uintptr_t fp, uintptr_t lr, uintptr_t* out, int max) {
++  int n = 0;
++  if (pc && n < max) out[n++] = pc;
++  bool lr_pending = lr != 0;
++  uintptr_t sigtramp = 0;
++  for (int guard = 0; n < max && guard < 4 * kHostFrames; guard++) {
++    uintptr_t rec[2];
++    if ((fp & 7) || !SafeRead(reinterpret_cast<void*>(fp), rec, sizeof rec)) break;
++    uintptr_t next = rec[0], ret = rec[1];
++    if (lr_pending && ret != lr && n == 1) out[n++] = lr;
++    lr_pending = false;
++    Dl_info di;
++    if (!ret || !dladdr(reinterpret_cast<void*>(ret), &di)) break;  // not code: the chain ended
++    // The record above a signal frame repeats the interrupted pc: keep one.
++    const bool repeat = n >= 2 && out[n - 2] == sigtramp && out[n - 1] == ret;
++    if (n < max && !repeat) {
++      if (di.dli_sname && !std::strcmp(di.dli_sname, "_sigtramp")) sigtramp = ret;
++      out[n++] = ret;
++    }
++    if (next <= fp || next - fp > (1ull << 30)) break;
++    fp = next;
++  }
++  if (n == 1 && lr_pending && n < max) out[n++] = lr;
++  return n;
++}
++
++// "name+0xOFF [image]" of a host pc; lifted functions (f_<guest va>) also
++// get their guest description.
++std::string HostSym(uintptr_t pc) {
++  char buf[512];
++  Dl_info di;
++  if (!pc || !dladdr(reinterpret_cast<void*>(pc), &di)) {
++    std::snprintf(buf, sizeof buf, "0x%lx", (unsigned long)pc);
++    return buf;
++  }
++  const char* image = di.dli_fname ? std::strrchr(di.dli_fname, '/') : nullptr;
++  image = image ? image + 1 : (di.dli_fname ? di.dli_fname : "?");
++  std::string name = di.dli_sname ? di.dli_sname : "?";
++  std::string extra;
++  if (di.dli_sname) {
++    // _ZN6recomp3gen10f_006F0454ERNS_3CtxE
++    const char* p = std::strstr(di.dli_sname, "f_");
++    if (p && p > di.dli_sname && std::isdigit((unsigned char)p[-1])) {
++      char* end;
++      unsigned long va = std::strtoul(p + 2, &end, 16);
++      if (end == p + 10) {
++        char d[200];
++        Describe(va, d, sizeof d);
++        extra = std::string("  <guest ") + d + ">";
++      }
++    }
++    int st = 0;
++    char* dm = abi::__cxa_demangle(di.dli_sname, nullptr, nullptr, &st);
++    if (dm && st == 0) name = dm;
++    std::free(dm);
++  }
++  size_t off = di.dli_saddr ? pc - uintptr_t(di.dli_saddr) : 0;
++  std::snprintf(buf, sizeof buf, "%s+0x%zx [%s]", name.c_str(), off, image);
++  return buf + extra;
++}
++
++// ---- modules and symbols ----------------------------------------------------
++struct Module {
++  char name[32];
++  uint64_t lo, size;
++};
++constexpr int kMaxModules = 32;
++Module g_modules[kMaxModules];
++std::atomic<int> g_nmodules{0};
++
++const Module* ModuleOf(uint64_t va) {
++  int n = g_nmodules.load(std::memory_order_acquire);
++  for (int i = 0; i < n; i++)
++    if (va - g_modules[i].lo < g_modules[i].size) return &g_modules[i];
++  return nullptr;
++}
++
++// Entry address -> name, from GameConfig::symbol_files, loaded when the
++// first report needs it.
++const std::map<uint64_t, std::string>& Symbols() {
++  static std::map<uint64_t, std::string>* syms = [] {
++    auto* m = new std::map<uint64_t, std::string>;
++    if (!g_proc) return m;
++    for (const std::string& path : g_proc->game.symbol_files) {
++      std::ifstream f(path);
++      std::string line;
++      bool first = true;
++      while (std::getline(f, line)) {
++        if (first) {
++          first = false;
++          if (!line.empty() && !std::isxdigit((unsigned char)line[0])) continue;
++        }
++        size_t tab = line.find('\t'), last = line.rfind('\t');
++        if (tab == std::string::npos || last == tab) continue;
++        char* end;
++        uint64_t va = std::strtoull(line.c_str(), &end, 16);
++        if (end != line.c_str() + tab) continue;
++        (*m)[va] = line.substr(last + 1);
++      }
++    }
++    return m;
++  }();
++  return *syms;
++}
++
++}  // namespace
++
++void AddModule(const char* name, uint64_t lo, uint64_t size) {
++  int i = g_nmodules.load();
++  if (i >= kMaxModules) return;
++  std::snprintf(g_modules[i].name, sizeof g_modules[i].name, "%s", name);
++  g_modules[i].lo = lo;
++  g_modules[i].size = size;
++  g_nmodules.store(i + 1, std::memory_order_release);
++}
++
++void Describe(uint64_t va, char* out, size_t n) {
++  out[0] = 0;
++  std::string thunk;
++  if (hle::ThunkName(va, &thunk)) {
++    std::snprintf(out, n, "%s", thunk.c_str());
++    return;
++  }
++  std::string s;
++  char b[96];
++  const Module* m = ModuleOf(va);
++  if (m) {
++    // Offsets are from the image base: what a disassembler of the original
++    // shows. The module's range starts at its first section; the image
++    // base is where the program's own addresses are anchored.
++    std::snprintf(b, sizeof b, "%s+0x%llX", m->name, (unsigned long long)(va - m->lo));
++    s += b;
++  }
++  if (uint64_t f = LiftedFunctionStart(va)) {
++    std::snprintf(b, sizeof b, "%sf_%08llX+0x%llX", s.empty() ? "" : "  ", (unsigned long long)f,
++                  (unsigned long long)(va - f));
++    s += b;
++    const auto& sy = Symbols();
++    auto it = sy.find(f);
++    if (it != sy.end()) s += "  " + it->second;
++  }
++  std::snprintf(out, n, "%s", s.c_str());
++}
++
++// ---- HLE ring ----------------------------------------------------------------
++HleRing* NewThreadRing() {
++  HleRing* r = nullptr;
++  int n = g_ring_count.load();
++  while (!r && n < kMaxRings) {
++    if (g_ring_count.compare_exchange_weak(n, n + 1)) {
++      r = new HleRing;
++      r->state.store(1);
++      g_rings[n].store(r, std::memory_order_release);
++    }
++  }
++  if (!r) {  // all taken: reuse a finished thread's
++    for (int i = 0; i < kMaxRings && !r; i++) {
++      HleRing* c = g_rings[i].load(std::memory_order_acquire);
++      uint32_t zero = 0;
++      if (c && c->state.compare_exchange_strong(zero, 1)) {
++        r = c;
++        r->count.store(0);
++      }
++    }
++  }
++  if (r) {
++    Thread* t = CurrentThread();
++    r->tid = t ? t->tid : 0;
++    t_hle_ring = r;
++    (void)&t_ring_owner;  // instantiates the thread-exit hook
++  }
++  return r;
++}
++
++HleScope::HleScope(const Ctx& c, const char* dll, const char* name, int nargs, uint64_t ret,
++                   uint64_t stack_hi) {
++  HleRing* r = t_hle_ring;
++  if (!r && !(r = NewThreadRing())) return;
++  const uint64_t n = r->count.load(std::memory_order_relaxed);
++  HleEntry* h = &r->e[n % kHleRing];
++  h->done = 0;
++  h->t_ns = TimeNow();
++  h->dll = dll;
++  h->name = name;
++  h->ret = ret;
++  h->esp_before = c.rsp;
++  h->nargs = int16_t(nargs);
++  // The first arguments sit right above the return address. All four are
++  // copied whatever the count (the display shows only the declared ones);
++  // near the top of the stack fewer exist.
++  int rec = nargs >= 0 ? std::min(nargs, kHleArgs) : kHleArgs;
++  if (!g_proc->x64) {
++    if (c.esp + 20 <= stack_hi) {
++      std::memcpy(h->args, g_proc->mem.base() + c.esp + 4, sizeof h->args);
++    } else {
++      rec = 0;
++    }
++  } else {
++    for (int i = 0; i < rec; i++) h->args[i] = uint32_t(hle::Arg(c, i));
++  }
++  h->nrec = uint8_t(rec);
++  e = h;
++  r->count.store(n + 1, std::memory_order_release);
++}
++
++// ---- faults ----------------------------------------------------------------
++namespace {
++
++FaultRecord* NewFault(const char* kind, const Ctx* c, uint64_t addr) {
++  uint64_t seq = g_fault_seq.fetch_add(1, std::memory_order_acq_rel);
++  FaultRecord* f = &g_faults[seq % kFaultRing];
++  f->state.store(uint8_t(FaultState::Free), std::memory_order_release);
++  f->seq = seq;
++  f->t_ns = TimeNow();
++  Thread* t = CurrentThread();
++  f->tid = t ? t->tid : 0;
++  std::snprintf(f->kind, sizeof f->kind, "%s", kind);
++  f->code = 0;
++  f->flags = 0;
++  f->addr = addr;
++  f->nparams = 0;
++  f->write = f->guest_mem = false;
++  f->eip = 0;
++  f->host_pc = f->host_lr = 0;
++  f->in_hle = t_wd_hle_name;
++  f->x64 = g_proc && g_proc->x64;
++  f->have_regs = c != nullptr;
++  f->nstack = f->nchain = f->nhost = 0;
++  f->eflags = 0;
++  std::memset(f->reg, 0, sizeof f->reg);
++  if (c) {
++    const uint64_t* r = &c->rax;
++    // Ctx keeps each register in an 8-byte slot of its own, in this order.
++    f->reg[0] = c->rax, f->reg[1] = c->rcx, f->reg[2] = c->rdx, f->reg[3] = c->rbx;
++    f->reg[4] = c->rsp, f->reg[5] = c->rbp, f->reg[6] = c->rsi, f->reg[7] = c->rdi;
++    f->reg[8] = c->r8, f->reg[9] = c->r9, f->reg[10] = c->r10, f->reg[11] = c->r11;
++    f->reg[12] = c->r12, f->reg[13] = c->r13, f->reg[14] = c->r14, f->reg[15] = c->r15;
++    (void)r;
++    f->eflags = c->eflags;
++    const bool x64 = f->x64;
++    const uint64_t sp = x64 ? c->rsp : c->esp, bp = x64 ? c->rbp : c->ebp;
++    const int w = x64 ? 8 : 4;
++    auto rd = [&](uint64_t a, uint64_t* v) {
++      if (!g_proc->mem.IsCommitted(a) || !g_proc->mem.IsCommitted(a + w - 1)) return false;
++      *v = x64 ? Rd64(a) : Rd32(a);
++      return true;
++    };
++    for (int i = 0; i < kStackWords; i++) {
++      uint64_t v;
++      if (!rd(sp + uint64_t(w) * i, &v)) break;
++      f->stack[f->nstack++] = v;
++    }
++    uint64_t fr = bp;
++    for (int i = 0; i < kChain; i++) {
++      uint64_t ret, next;
++      if (!rd(fr, &next) || !rd(fr + w, &ret)) break;
++      f->chain_frame[f->nchain] = fr;
++      f->chain_ret[f->nchain++] = ret;
++      if (next <= fr) break;
++      fr = next;
++    }
++  }
++  return f;
++}
++
++}  // namespace
++
++FaultRecord* RecordFault(const Ctx* c, int sig, bool write, uint64_t guest_addr, bool guest_mem,
++                         const void* uc) {
++  FaultRecord* f = NewFault(sig == SIGBUS ? "SIGBUS" : "SIGSEGV", c, guest_addr);
++  f->write = write;
++  f->guest_mem = guest_mem;
++  platform::FaultContext fc = platform::ReadFaultContext(uc);
++  f->host_pc = fc.pc;
++  f->host_lr = fc.caller;
++  f->nhost = WalkFrames(fc.pc, fc.fp, fc.caller, f->host, kHostFrames);
++  f->state.store(uint8_t(FaultState::InProgress), std::memory_order_release);
++  return f;
++}
++
++FaultRecord* RecordRaise(const Ctx& c, uint32_t code, uint32_t flags, uint64_t eip,
++                         const uint32_t* params, uint32_t nparams) {
++  FaultRecord* f = NewFault("RaiseException", &c, nparams > 1 ? params[1] : 0);
++  f->code = code;
++  f->flags = flags;
++  f->eip = eip;
++  f->nparams = std::min<uint32_t>(nparams, 2);
++  for (uint32_t i = 0; i < f->nparams; i++) f->params[i] = params[i];
++  f->nhost = WalkFrames(uintptr_t(__builtin_return_address(0)), uintptr_t(__builtin_frame_address(0)),
++                        0, f->host, kHostFrames);
++  f->state.store(uint8_t(FaultState::InProgress), std::memory_order_release);
++  return f;
++}
++
++void FaultDone(FaultRecord* f, FaultState s) {
++  if (f) f->state.store(uint8_t(s), std::memory_order_release);
++}
++
++// ---- the report ------------------------------------------------------------
++namespace {
++
++FILE* g_out = nullptr;
++void Emit(const char* line) { std::fprintf(g_out, "  %s\n", line); }
++
++double Ms(uint64_t t, uint64_t now) { return TicksToNs(now - t) / 1e6; }
++
++void PrintAddr(FILE* out, const char* indent, uint64_t va) {
++  char d[256];
++  Describe(va, d, sizeof d);
++  std::fprintf(out, "%s%08llX  %s\n", indent, (unsigned long long)va, d);
++}
++
++void PrintFault(FILE* out, const FaultRecord& f, uint64_t now, bool full) {
++  const char* st = "?";
++  switch (FaultState(f.state.load())) {
++    case FaultState::InProgress: st = "NOT FINISHED when the process died"; break;
++    case FaultState::Continued: st = "handled by the guest (execution continued)"; break;
++    case FaultState::Unwound: st = "handled by the guest (stack unwound to a handler)"; break;
++    default: break;
++  }
++  if (f.kind[0] == 'R')
++    std::fprintf(out, "  #%llu  %.3f ms ago  thread %04X  RaiseException %08X flags %X at %08llX params %08llX %08llX\n"
++                      "        %s\n",
++                 (unsigned long long)f.seq, Ms(f.t_ns, now), f.tid, f.code, f.flags,
++                 (unsigned long long)f.eip, (unsigned long long)f.params[0],
++                 (unsigned long long)f.params[1], st);
++  else
++    std::fprintf(out, "  #%llu  %.3f ms ago  thread %04X  %s %s of %s %08llX\n        %s\n",
++                 (unsigned long long)f.seq, Ms(f.t_ns, now), f.tid, f.kind,
++                 f.write ? "write" : "read", f.guest_mem ? "guest address" : "host address",
++                 (unsigned long long)f.addr, st);
++  if (!full) return;
++  if (f.in_hle) std::fprintf(out, "        inside import: %s\n", f.in_hle);
++  if (f.host_pc) {
++    std::fprintf(out, "        host pc: %s\n", HostSym(f.host_pc).c_str());
++  }
++  if (f.have_regs) {
++    std::fprintf(out, "        registers as of the last spill (lifted code keeps live ones in host locals):\n");
++    if (f.x64)
++      std::fprintf(out, "          rax=%016llX rcx=%016llX rdx=%016llX rbx=%016llX\n"
++                        "          rsp=%016llX rbp=%016llX rsi=%016llX rdi=%016llX eflags=%08X\n",
++                   (unsigned long long)f.reg[0], (unsigned long long)f.reg[1],
++                   (unsigned long long)f.reg[2], (unsigned long long)f.reg[3],
++                   (unsigned long long)f.reg[4], (unsigned long long)f.reg[5],
++                   (unsigned long long)f.reg[6], (unsigned long long)f.reg[7], f.eflags);
++    else
++      std::fprintf(out, "          eax=%08X ecx=%08X edx=%08X ebx=%08X\n"
++                        "          esp=%08X ebp=%08X esi=%08X edi=%08X eflags=%08X\n",
++                   uint32_t(f.reg[0]), uint32_t(f.reg[1]), uint32_t(f.reg[2]), uint32_t(f.reg[3]),
++                   uint32_t(f.reg[4]), uint32_t(f.reg[5]), uint32_t(f.reg[6]), uint32_t(f.reg[7]),
++                   f.eflags);
++    std::fprintf(out, "        stack (%d words from sp):", f.nstack);
++    for (int i = 0; i < f.nstack; i++) {
++      if (i % 8 == 0) std::fprintf(out, "\n          ");
++      if (f.x64)
++        std::fprintf(out, " %016llX", (unsigned long long)f.stack[i]);
++      else
++        std::fprintf(out, " %08X", uint32_t(f.stack[i]));
++    }
++    std::fprintf(out, "\n        guest frames (ebp chain):\n");
++    for (int i = 0; i < f.nchain; i++) {
++      char d[256];
++      Describe(f.chain_ret[i], d, sizeof d);
++      std::fprintf(out, "          #%-2d frame %08llX  ret %08llX  %s\n", i,
++                   (unsigned long long)f.chain_frame[i], (unsigned long long)f.chain_ret[i], d);
++      if (!d[0]) break;  // not code: the chain (a stale ebp) ended
++    }
++    if (!f.nchain) std::fprintf(out, "          (no frame chain)\n");
++  }
++  if (f.nhost) {
++    std::fprintf(out, "        host frames from the fault (%d):\n", f.nhost);
++    for (int i = 0; i < f.nhost; i++)
++      std::fprintf(out, "          #%-2d %s\n", i, HostSym(f.host[i]).c_str());
++  }
++}
++
++void PrintRing(FILE* out, const HleRing& r, uint64_t now, int limit) {
++  const uint64_t count = r.count.load(std::memory_order_acquire);
++  const uint64_t have = std::min<uint64_t>(count, kHleRing);
++  const uint64_t show = std::min<uint64_t>(have, uint64_t(limit));
++  std::fprintf(out, "  thread %04X (%s): last %llu of %llu HLE calls, newest last\n", r.tid,
++               r.state.load() ? "running" : "finished", (unsigned long long)show,
++               (unsigned long long)count);
++  const HleEntry* prev = nullptr;
++  for (uint64_t i = count - show; i < count; i++) {
++    const HleEntry& e = r.e[i % kHleRing];
++    char args[96] = "";
++    size_t o = 0;
++    for (int k = 0; k < e.nrec && o + 12 < sizeof args; k++)
++      o += size_t(std::snprintf(args + o, sizeof args - o, k ? ", %X" : "%X", e.args[k]));
++    char res[48] = "(did not return)";
++    if (e.done) std::snprintf(res, sizeof res, "-> %llX", (unsigned long long)e.result);
++    char conv[16];
++    if (e.nargs < 0) std::snprintf(conv, sizeof conv, "cdecl");
++    else std::snprintf(conv, sizeof conv, "pop %d", int(e.nargs));
++    std::fprintf(out, "    %+10.3f ms  %s!%s(%s%s) %s  ret=%08llX esp=%08llX", -Ms(e.t_ns, now),
++                 e.dll, e.name, args, e.nargs < 0 || e.nargs > kHleArgs ? ", ..." : "", res,
++                 (unsigned long long)e.ret, (unsigned long long)e.esp_before);
++    if (e.done) std::fprintf(out, "->%08llX [%s]", (unsigned long long)e.esp_after, conv);
++    // The same call site entered with another stack pointer right after
++    // itself: a handler that popped the wrong number of bytes shows here
++    // (a loop or a recursion legitimately changes it too).
++    if (prev && prev->ret == e.ret && prev->name == e.name && prev->esp_before != e.esp_before)
++      std::fprintf(out, "  <-- esp differs by %lld from the previous call at this site",
++                   (long long)e.esp_before - (long long)prev->esp_before);
++    std::fprintf(out, "\n");
++    prev = &e;
++  }
++}
++
++void ThreadLine(const Thread& t, void* arg) {
++  std::fprintf(static_cast<FILE*>(arg), "  thread %04X  stack %08llX-%08llX  esp %08llX\n", t.tid,
++               (unsigned long long)t.stack_lo, (unsigned long long)t.stack_hi,
++               (unsigned long long)(g_proc->x64 ? t.ctx.rsp : t.ctx.esp));
++}
++
++void WarnLine(double age, const char* msg, void* arg) {
++  std::string m = msg;
++  while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
++  std::fprintf(static_cast<FILE*>(arg), "  -%.3f s  %s\n", age, m.c_str());
++}
++
++void CommandLine(FILE* out) {
++  std::fprintf(out, "command line:");
++#if defined(__APPLE__)
++  char** argv = *_NSGetArgv();
++  for (int i = 0; i < *_NSGetArgc(); i++) std::fprintf(out, " %s", argv[i]);
++#else
++  if (FILE* f = std::fopen("/proc/self/cmdline", "r")) {
++    char buf[1024];
++    size_t n = std::fread(buf, 1, sizeof buf - 1, f);
++    for (size_t i = 0; i < n; i++) std::fputc(buf[i] ? buf[i] : ' ', out);
++    std::fclose(f);
++  }
++#endif
++  std::fprintf(out, "\n");
++}
++
++}  // namespace
++
++void WriteReport(FILE* out, const char* msg) {
++  g_out = out;
++  const uint64_t now = TimeNow();
++  std::fprintf(out, "FATAL: %s\n", msg);
++  if (g_proc) {
++    const GameConfig& g = g_proc->game;
++    char tm[40];
++    std::time_t t = std::time(nullptr);
++    std::strftime(tm, sizeof tm, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
++    std::fprintf(out, "program: %s %s  build %s\n", g.id.c_str(),
++                 g.version.empty() ? "(no version)" : g.version.c_str(),
++                 g.build_id.empty() ? "(unknown)" : g.build_id.c_str());
++    std::fprintf(out, "time: %s  pid %d  uptime %.1f s\n", tm, int(getpid()),
++                 g_start_ns ? TicksToNs(now - g_start_ns) / 1e9 : 0.0);
++  }
++  CommandLine(out);
++  if (Thread* t = CurrentThread())
++    std::fprintf(out, "crashing guest thread: %04X%s%s\n", t->tid, t_wd_hle_name ? "  inside import " : "",
++                 t_wd_hle_name ? t_wd_hle_name : "");
++
++  // Faults, oldest first. Unfinished ones (the process died inside their
++  // guest handling) are the interesting ones: the first of them is the
++  // original fault, a later fatal is usually only what its handler did.
++  const uint64_t total = g_fault_seq.load();
++  std::fprintf(out, "\nfaults and raised exceptions (%llu in all, newest %d kept; the first fault is the cause, a later fatal is its aftermath)\n",
++               (unsigned long long)total, kFaultRing);
++  {
++    std::vector<const FaultRecord*> list;
++    for (uint64_t s = total > kFaultRing ? total - kFaultRing : 0; s < total; s++) {
++      const FaultRecord& f = g_faults[s % kFaultRing];
++      if (f.seq == s && f.state.load() != uint8_t(FaultState::Free)) list.push_back(&f);
++    }
++    // Full snapshots for every unfinished one and the last 3 finished.
++    int finished_full = 0;
++    std::vector<bool> full(list.size());
++    for (size_t i = list.size(); i-- > 0;) {
++      bool unfinished = FaultState(list[i]->state.load()) == FaultState::InProgress;
++      full[i] = unfinished || finished_full < 3;
++      if (!unfinished && full[i]) finished_full++;
++    }
++    for (size_t i = 0; i < list.size(); i++) PrintFault(out, *list[i], now, full[i]);
++    if (list.empty()) std::fprintf(out, "  (none)\n");
++  }
++
++  if (Thread* t = CurrentThread()) {
++    std::fprintf(out, "\nguest state of the crashing thread %04X at the fatal point\n", t->tid);
++    const Ctx& c = t->ctx;
++    if (g_proc && g_proc->x64)
++      std::fprintf(out, "  rax=%016llX rcx=%016llX rdx=%016llX rbx=%016llX\n"
++                        "  rsp=%016llX rbp=%016llX rsi=%016llX rdi=%016llX\n"
++                        "  r8 =%016llX r9 =%016llX r10=%016llX r11=%016llX\n"
++                        "  r12=%016llX r13=%016llX r14=%016llX r15=%016llX\n  eflags=%08X\n",
++                   (unsigned long long)c.rax, (unsigned long long)c.rcx, (unsigned long long)c.rdx,
++                   (unsigned long long)c.rbx, (unsigned long long)c.rsp, (unsigned long long)c.rbp,
++                   (unsigned long long)c.rsi, (unsigned long long)c.rdi, (unsigned long long)c.r8,
++                   (unsigned long long)c.r9, (unsigned long long)c.r10, (unsigned long long)c.r11,
++                   (unsigned long long)c.r12, (unsigned long long)c.r13, (unsigned long long)c.r14,
++                   (unsigned long long)c.r15, c.eflags);
++    else
++      std::fprintf(out, "  eax=%08X ecx=%08X edx=%08X ebx=%08X\n"
++                        "  esp=%08X ebp=%08X esi=%08X edi=%08X  eflags=%08X  fpu: cw=%04X sw=%04X\n",
++                   c.eax, c.ecx, c.edx, c.ebx, c.esp, c.ebp, c.esi, c.edi, c.eflags,
++                   x87::ControlWord(c.fpu), x87::StatusWord(c.fpu));
++    if (g_proc && !g_proc->x64) {
++      std::fprintf(out, "  guest frames (ebp chain):\n");
++      uint32_t bp = c.ebp;
++      for (int i = 0; i < kChain; i++) {
++        if (!g_proc->mem.IsCommitted(bp) || !g_proc->mem.IsCommitted(bp + 4)) break;
++        uint32_t ret = Rd32(bp + 4), next = Rd32(bp);
++        std::fprintf(out, "    #%-2d frame %08X  ret ", i, bp);
++        PrintAddr(out, "", ret);
++        char d[8];
++        Describe(ret, d, sizeof d);
++        if (!d[0]) break;  // not code: the chain (a stale ebp) ended
++        if (next <= bp) break;
++        bp = next;
++      }
++    }
++  }
++
++  std::fprintf(out, "\nHLE call history (the crashing thread first)\n");
++  {
++    Thread* cur = CurrentThread();
++    const int n = g_ring_count.load();
++    HleRing* mine = t_hle_ring;
++    if (mine) PrintRing(out, *mine, now, kHleRing);
++    else std::fprintf(out, "  (no calls recorded on this thread)\n");
++    for (int i = 0; i < n; i++) {
++      HleRing* r = g_rings[i].load(std::memory_order_acquire);
++      if (r && r != mine && r->count.load()) PrintRing(out, *r, now, 32);
++    }
++    (void)cur;
++  }
++
++  std::fprintf(out, "\nhost backtrace at the fatal point\n");
++  {
++    uintptr_t fr[kHostFrames];
++    int n = WalkFrames(0, uintptr_t(__builtin_frame_address(0)), 0, fr, kHostFrames);
++    for (int i = 0; i < n; i++) std::fprintf(out, "  #%-2d %s\n", i, HostSym(fr[i]).c_str());
++  }
++
++  std::fprintf(out, "\nlast warnings\n");
++  ForEachRecentWarning(WarnLine, out);
++
++  std::fprintf(out, "\nmodules\n");
++  for (int i = 0; i < g_nmodules.load(); i++)
++    std::fprintf(out, "  %-16s %08llX-%08llX\n", g_modules[i].name, (unsigned long long)g_modules[i].lo,
++                 (unsigned long long)(g_modules[i].lo + g_modules[i].size));
++  std::fprintf(out, "\nguest threads\n");
++  ForEachGuestThread(ThreadLine, out);
++
++  std::fprintf(out, "\ncontext\n");
++  if (g_proc) {
++    if (g_proc->crash_context) g_proc->crash_context(Emit);
++    if (g_proc->game.crash_context) g_proc->game.crash_context(Emit);
++  }
++  std::fflush(out);
++}
++
++void Init() {
++  g_start_ns = TimeNow();
++  if (g_probe_pipe[0] < 0) {
++    if (pipe(g_probe_pipe) != 0) {
++      g_probe_pipe[0] = g_probe_pipe[1] = -1;
++    } else {
++      fcntl(g_probe_pipe[0], F_SETFD, FD_CLOEXEC);
++      fcntl(g_probe_pipe[1], F_SETFD, FD_CLOEXEC);
++    }
++  }
++  const char* e = Env("CRASH_TEST");
++  g_crash_test_armed = e && *e;
++}
++
++bool CrashTestHook(const char* dll, const char* name, uint64_t* result) {
++  static const char* spec = Env("CRASH_TEST");
++  static std::atomic<int> calls{0};
++  if (!spec || !*spec) return false;
++  std::string s = spec, want = s.substr(0, s.find(':'));
++  int nth = s.find(':') == std::string::npos ? 1 : std::atoi(s.c_str() + s.find(':') + 1);
++  std::string have = std::string(dll) + "!" + name;
++  if (have != want && std::string(name) != want) return false;
++  if (calls.fetch_add(1) + 1 != nth) return false;
++  std::fprintf(stderr, "crash test: %s returns 0xDEAD0000 (call %d)\n", have.c_str(), nth);
++  *result = 0xDEAD0000u;
++  return true;
++}
++
++}  // namespace recomp::crash
+diff --git a/src/x86/crash_report.h b/src/x86/crash_report.h
+new file mode 100644
+index 0000000..be6c99c
+--- /dev/null
++++ b/src/x86/crash_report.h
+@@ -0,0 +1,108 @@
++#pragma once
++// Crash reports that explain themselves (design: docs/crash_reports.md of
++// the game projects; the runtime's side is here). Three always-on records
++// feed the report FatalF writes:
++//  - a ring of the last kHleRing HLE calls of every guest thread (name,
++//    first arguments, result, esp before and after, host time), written by
++//    hle::CallThunk without locks or allocation;
++//  - snapshots of the faults and raised exceptions the guest was handed
++//    (registers, stack, frame chain, host pc and backtrace), taken before
++//    guest exception handling runs, so the report shows the FIRST fault
++//    and not only the symptom a guest handler produced later;
++//  - what names an address: the images' modules, the lifted function
++//    table (and, optionally, the game's symbol tables).
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++
++#include "x86/ctx.h"
++#include "x86/layout.h"
++
++namespace recomp::crash {
++
++// ---- HLE call history ---------------------------------------------------
++inline constexpr int kHleRing = 256;
++inline constexpr int kHleArgs = 4;
++
++struct HleEntry {
++  uint64_t t_ns;         // host monotonic time at the call
++  const char* dll;       // static strings (the HLE table's)
++  const char* name;
++  uint64_t result;       // valid once done
++  uint64_t ret;          // the caller's return address
++  uint64_t esp_before;   // stack pointer at the call (return address on top)
++  uint64_t esp_after;    // after the framework popped the arguments
++  uint32_t args[kHleArgs];  // the first arguments (32-bit guests)
++  int16_t nargs;         // declared stack arguments popped; -1: cdecl
++  uint8_t nrec;          // how many args[] hold values
++  uint8_t done;          // 0 while the handler runs (or left by unwinding)
++};
++
++struct HleRing {
++  uint32_t tid = 0;
++  std::atomic<uint32_t> state{0};  // 1: thread running, 0: finished (reusable)
++  std::atomic<uint64_t> count{0};  // calls recorded so far
++  HleEntry e[kHleRing];
++};
++
++// The calling host thread's ring (created on first use; null if more than
++// kMaxRings threads are live).
++extern thread_local HleRing* t_hle_ring;
++HleRing* NewThreadRing();
++
++// Records one call; the entry is valid for End. Cheap: no locks, no
++// allocation, fixed storage.
++struct HleScope {
++  HleEntry* e = nullptr;
++  HleScope(const Ctx& c, const char* dll, const char* name, int nargs, uint64_t ret,
++           uint64_t stack_hi);
++  void End(const Ctx& c, uint64_t result) {
++    if (!e) return;
++    e->result = result;
++    e->esp_after = c.rsp;
++    e->done = 1;
++  }
++};
++
++// ---- fault snapshots ----------------------------------------------------
++enum class FaultState : uint8_t { Free, InProgress, Continued, Unwound };
++
++// Marks the snapshot's outcome (null: ignored).
++struct FaultRecord;
++void FaultDone(FaultRecord* f, FaultState s);
++
++// Snapshot of a host fault (SIGSEGV/SIGBUS) converted to a guest
++// exception (`c` null: no guest thread); `uc` is the handler's ucontext. Call before the guest
++// exception dispatch runs.
++FaultRecord* RecordFault(const Ctx* c, int sig, bool write, uint64_t guest_addr,
++                         bool guest_mem, const void* uc);
++// A guest exception raised by the program (RaiseException).
++FaultRecord* RecordRaise(const Ctx& c, uint32_t code, uint32_t flags, uint64_t eip,
++                         const uint32_t* params, uint32_t nparams);
++
++// ---- naming addresses ---------------------------------------------------
++// A module the program loaded (its image range). Call once per image.
++void AddModule(const char* name, uint64_t lo, uint64_t size);
++// "game.exe+0x2B8C  f_006EC30F+0x14  FUN_006ec30f" style description of a
++// guest address; "kernel32.dll!Sleep" for a thunk; "" if unknown.
++void Describe(uint64_t va, char* out, size_t n);
++// Entry of the lifted function containing va (the nearest at or below it,
++// in the same code range), or 0. Defined by dispatch.cpp.
++uint64_t LiftedFunctionStart(uint64_t va);
++
++// ---- the report ---------------------------------------------------------
++// Called once the table of lifted functions is known (InitDispatch).
++void Init();
++// Writes the whole report (FATAL line, faults in order, guest context,
++// HLE history, host backtrace from the current frame, warnings, modules,
++// threads, game context) to `out`.
++void WriteReport(FILE* out, const char* msg);
++
++// Debug trigger: <ID>_CRASH_TEST=<dll!name>[:<n>] makes that HLE return a
++// bad pointer (0xDEAD0000) on its n-th call (default 1). Returns the value
++// to substitute for the real result or false.
++extern bool g_crash_test_armed;
++bool CrashTestHook(const char* dll, const char* name, uint64_t* result);
++
++}  // namespace recomp::crash
 diff --git a/src/x86/ctx.h b/src/x86/ctx.h
 index 0344e09..49f4132 100644
 --- a/src/x86/ctx.h
@@ -6256,13 +7387,302 @@ index 0344e09..49f4132 100644
    uint32_t mxcsr;
    Thread* thread;    // runtime-owned per-thread data
  };
+diff --git a/src/x86/dispatch.cpp b/src/x86/dispatch.cpp
+index 1ffda28..b3ed706 100644
+--- a/src/x86/dispatch.cpp
++++ b/src/x86/dispatch.cpp
+@@ -12,6 +12,8 @@
+ #include <signal.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
++#include <atomic>
+ #include <chrono>
+ #include <cstdarg>
+ #include <fcntl.h>
+@@ -25,6 +27,7 @@
+ #include "runtime/log.h"
+ #include "runtime/platform.h"
+ #include "runtime/write_watch.h"
++#include "x86/crash_report.h"
+ #include "x86/hle.h"
+ #include "x86/lifted.h"
+ #include "x86/runtime.h"
+@@ -66,106 +69,42 @@ const CodeRange* CodeAt(uint64_t va) {
+   return nullptr;
+ }
+ 
+-void DumpGuestState64(const Ctx& c) {
+-  Flags f;
+-  UnpackEFlags(f, c.eflags);
+-  std::fprintf(stderr,
+-               "  rax=%016llX rcx=%016llX rdx=%016llX rbx=%016llX\n"
+-               "  rsp=%016llX rbp=%016llX rsi=%016llX rdi=%016llX\n"
+-               "  r8 =%016llX r9 =%016llX r10=%016llX r11=%016llX\n"
+-               "  r12=%016llX r13=%016llX r14=%016llX r15=%016llX\n"
+-               "  flags: cf=%d zf=%d sf=%d of=%d df=%d  mxcsr=%04X\n",
+-               (unsigned long long)c.rax, (unsigned long long)c.rcx,
+-               (unsigned long long)c.rdx, (unsigned long long)c.rbx,
+-               (unsigned long long)c.rsp, (unsigned long long)c.rbp,
+-               (unsigned long long)c.rsi, (unsigned long long)c.rdi,
+-               (unsigned long long)c.r8, (unsigned long long)c.r9,
+-               (unsigned long long)c.r10, (unsigned long long)c.r11,
+-               (unsigned long long)c.r12, (unsigned long long)c.r13,
+-               (unsigned long long)c.r14, (unsigned long long)c.r15, f.cf, f.zf, f.sf,
+-               f.of, f.df, c.mxcsr);
+-  if (!g_proc) return;
+-  // x64 code keeps no frame chain: show the stack's qwords that point
+-  // into code (return addresses, mostly).
+-  std::fprintf(stderr, "  stack (code addresses):\n");
+-  int shown = 0;
+-  for (uint64_t a = c.rsp; shown < 24 && a < c.rsp + 0x2000; a += 8) {
+-    if (!g_proc->mem.IsCommitted(a)) break;
+-    uint64_t v = Rd64(a);
+-    if (CodeAt(v)) {
+-      std::fprintf(stderr, "    [rsp+%04llX] %016llX\n", (unsigned long long)(a - c.rsp),
+-                   (unsigned long long)v);
+-      shown++;
+-    }
+-  }
+-}
+-
+-void DumpGuestState(const Ctx& c) {
+-  if (g_proc && g_proc->x64) return DumpGuestState64(c);
+-  Flags f;
+-  UnpackEFlags(f, c.eflags);
+-  std::fprintf(stderr,
+-               "  eax=%08X ecx=%08X edx=%08X ebx=%08X\n"
+-               "  esp=%08X ebp=%08X esi=%08X edi=%08X\n"
+-               "  flags: cf=%d zf=%d sf=%d of=%d df=%d  fpu: cw=%04X sw=%04X\n",
+-               c.eax, c.ecx, c.edx, c.ebx, c.esp, c.ebp, c.esi, c.edi, f.cf,
+-               f.zf, f.sf, f.of, f.df, x87::ControlWord(c.fpu),
+-               x87::StatusWord(c.fpu));
+-  if (!g_proc) return;
+-  // Guest backtrace along the EBP chain (VC6 code mostly keeps frames).
+-  std::fprintf(stderr, "  guest backtrace (ebp chain):\n");
+-  uint32_t ebp = c.ebp;
+-  for (int i = 0; i < 24; i++) {
+-    if (!g_proc->mem.IsCommitted(ebp) || !g_proc->mem.IsCommitted(ebp + 4))
+-      break;
+-    uint32_t ret = Rd32(ebp + 4);
+-    std::fprintf(stderr, "    #%-2d ret %08X  (frame %08X)\n", i, ret, ebp);
+-    uint32_t next = Rd32(ebp);
+-    if (next <= ebp) break;
+-    ebp = next;
+-  }
+-  std::fprintf(stderr, "  stack top:");
+-  for (int i = 0; i < 8; i++)
+-    if (g_proc->mem.IsCommitted(c.esp + 4 * i))
+-      std::fprintf(stderr, " %08X", Rd32(c.esp + 4 * i));
+-  std::fprintf(stderr, "\n");
+-}
++// Entries of the lifted functions, sorted (crash report naming).
++std::vector<uint64_t> g_lifted_sorted;
+ 
+ }  // namespace
+ 
+ namespace {
+ 
+-// g_fatal_report: FatalF's message with the guest state and backtraces,
+-// to stderr and, so it survives a filtered or closed terminal, to
+-// $XDG_DATA_HOME/<id>/crashes/crash-<time>-<pid>.txt.
+-[[noreturn]] void FatalReport(const char* msg) {
+-  auto report = [&] {
+-    std::fprintf(stderr, "FATAL: %s\n", msg);
+-    if (Thread* t = CurrentThread()) {
+-      std::fprintf(stderr, "  guest thread %04X\n", t->tid);
+-      DumpGuestState(t->ctx);
+-    }
+-    std::fprintf(stderr, "  host backtrace:\n");
+-    std::fflush(stderr);
+-    void* frames[64];
+-    int nf = backtrace(frames, 64);
+-    backtrace_symbols_fd(frames, nf, 2);
+-  };
+-  report();
++// g_fatal_report: FatalF's message with the full crash report
++// (x86/crash_report.h), to stderr and, so it survives a filtered or closed
++// terminal, to $XDG_DATA_HOME/<id>/crashes/crash-<time>-<pid>.txt.
++[[noreturn]] void FinishReport(const char* msg, int exit_code) {
++  // A fault while writing the report must not start another one.
++  static std::atomic<bool> reporting{false};
++  if (reporting.exchange(true)) {
++    const char m[] = "FATAL: crashed while writing the crash report\n";
++    (void)!write(2, m, sizeof m - 1);
++    std::_Exit(exit_code);
++  }
++  std::fflush(stdout);
++  crash::WriteReport(stderr, msg);
+   // Before StartProcess (a fatal at library load) there is no data
+   // directory to save the report in.
+-  if (!g_proc) std::_Exit(3);
+-  std::string path = ReportPath("crash");
+-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+-  if (fd >= 0) {
+-    std::fprintf(stderr, "  (report saved to %s)\n", path.c_str());
+-    std::fflush(stderr);
+-    dup2(fd, 2);
+-    report();
++  if (g_proc) {
++    std::string path = ReportPath("crash");
++    if (FILE* f = std::fopen(path.c_str(), "w")) {
++      crash::WriteReport(f, msg);
++      std::fclose(f);
++      std::fprintf(stderr, "crash report saved to %s\n", path.c_str());
++    }
+   }
+-  std::_Exit(3);
++  std::fflush(stderr);
++  std::_Exit(exit_code);
+ }
+ 
++[[noreturn]] void FatalReport(const char* msg) { FinishReport(msg, 3); }
++
+ const bool kFatalReportSet = (g_fatal_report = FatalReport, true);
+ 
+ }  // namespace
+@@ -223,6 +162,11 @@ void FaultHandler(int sig, siginfo_t* si, void* uc) {
+     if (t_reopened_n <= 16) return;
+   }
+   platform::FaultContext fc = platform::ReadFaultContext(uc);
++  // The first fault is what a report needs, not the later symptom a guest
++  // handler may produce: snapshot it before any guest code runs.
++  crash::FaultRecord* rec =
++      crash::RecordFault(CurrentThread() ? &CurrentThread()->ctx : nullptr, sig, fc.write,
++                         a - base, a - base < (1ull << 32) && g_proc, uc);
+   // A host that cannot tell a write from a read gets no guest exception:
+   // the guest's handler would be told the wrong access type.
+   if (guest32 && g_proc->guest_fault && CurrentThread() && fc.write_known &&
+@@ -235,6 +179,7 @@ void FaultHandler(int sig, siginfo_t* si, void* uc) {
+       // Leaving the handler by an exception (an __except unwind) ends this
+       // fault's dispatch too.
+       --t_fault_depth;
++      crash::FaultDone(rec, crash::FaultState::Unwound);
+       if constexpr (platform::kThrowThroughSignalFrames) throw;
+       t_fault_exception = std::current_exception();
+       if (platform::RedirectToCall(uc, RethrowFaultException)) return;
+@@ -244,7 +189,10 @@ void FaultHandler(int sig, siginfo_t* si, void* uc) {
+       _exit(4);
+     }
+     --t_fault_depth;
+-    if (cont) return;  // retry the faulting instruction
++    if (cont) {
++      crash::FaultDone(rec, crash::FaultState::Continued);
++      return;  // retry the faulting instruction
++    }
+   }
+   // Not guest memory: a handler installed before ours (a sanitizer, a host
+   // library's own) may own the fault; if it returns, it handled it.
+@@ -268,27 +216,18 @@ void FaultHandler(int sig, siginfo_t* si, void* uc) {
+     n = std::snprintf(buf, sizeof buf,
+                       "FATAL: %s: host fault at %p (runtime bug)\n",
+                       sig == SIGSEGV ? "SIGSEGV" : "SIGBUS", si->si_addr);
+-  (void)!write(2, buf, size_t(n));
+-  if (guest32 && g_proc->guest_fault && !fc.write_known) {
+-    const char m[] = "  (not dispatched to the guest: this host does not report "
+-                     "whether the access was a write)\n";
+-    (void)!write(2, m, sizeof m - 1);
+-  }
++  std::string msg = buf;
++  while (!msg.empty() && msg.back() == '\n') msg.pop_back();
++  msg = msg.substr(msg.find(' ') + 1);  // FatalReport prints "FATAL: " itself
++  if (guest32 && g_proc->guest_fault && !fc.write_known)
++    msg += "\n  (not dispatched to the guest: this host does not report "
++           "whether the access was a write)";
+   char name[32] = "?";
+   pthread_getname_np(pthread_self(), name, sizeof name);
+-  n = std::snprintf(buf, sizeof buf, "  thread '%s', pc %p, caller:\n", name,
+-                    reinterpret_cast<void*>(fc.pc));
+-  (void)!write(2, buf, size_t(n));
+-  // A call through a null pointer leaves pc 0: the caller (the return
+-  // address in [sp] or the link register) still shows where it was.
+-  if (fc.caller) {
+-    void* caller = reinterpret_cast<void*>(fc.caller);
+-    backtrace_symbols_fd(&caller, 1, 2);
+-  }
+-  void* frames[48];
+-  int nf = backtrace(frames, 48);
+-  backtrace_symbols_fd(frames, nf, 2);
+-  _exit(4);
++  n = std::snprintf(buf, sizeof buf, "\n  thread '%s', host pc %p, caller %p", name,
++                    reinterpret_cast<void*>(fc.pc), reinterpret_cast<void*>(fc.caller));
++  msg += buf;
++  FinishReport(msg.c_str(), 4);
+ }
+ }  // namespace
+ 
+@@ -345,6 +284,9 @@ void InitDispatch() {
+     FatalF("no lifted code registered (recomp_add_lifted compiles "
+            "x86/lifted_table.cpp into it)");
+   InstallFaultHandler();
++  for (uint32_t i = 0; i < g_lifted_count; i++) g_lifted_sorted.push_back(g_lifted[i].va);
++  std::sort(g_lifted_sorted.begin(), g_lifted_sorted.end());
++  crash::Init();
+   for (const auto& [lo, size] : g_proc->code) {
+     if (!g_exe.size)
+       g_exe = RangeOf(lo, size);
+@@ -353,6 +295,15 @@ void InitDispatch() {
+   }
+ }
+ 
++uint64_t crash::LiftedFunctionStart(uint64_t va) {
++  const CodeRange* r = CodeAt(va);
++  if (!r || g_lifted_sorted.empty()) return 0;
++  auto it = std::upper_bound(g_lifted_sorted.begin(), g_lifted_sorted.end(), va);
++  if (it == g_lifted_sorted.begin()) return 0;
++  uint64_t f = *(it - 1);
++  return f - r->lo < r->size ? f : 0;
++}
++
+ bool IsLifted(gaddr va) {
+   const CodeRange* r = CodeAt(va);
+   return r && r->table[va - r->lo];
 diff --git a/src/x86/hle.cpp b/src/x86/hle.cpp
-index 26eaf92..423faad 100644
+index 26eaf92..88394ef 100644
 --- a/src/x86/hle.cpp
 +++ b/src/x86/hle.cpp
-@@ -185,6 +185,11 @@ void CallThunk(Ctx& c, gaddr thunk) {
+@@ -11,6 +11,7 @@
+ #include <vector>
+ 
+ #include "runtime/log.h"
++#include "x86/crash_report.h"
+ #include "x86/watchdog.h"
+ 
+ namespace recomp::hle {
+@@ -126,6 +127,17 @@ bool HasHandler(const std::string& lib, const std::string& name) {
+   return Registry().count({lib, name}) != 0;
+ }
+ 
++bool ThunkName(gaddr thunk, std::string* out) {
++  if (!g_proc) return false;
++  const gaddr off = thunk - ThunkBase();
++  size_t idx = off / kThunkStride;
++  if (off >= kDataExportOffset || idx >= kMaxSlots) return false;
++  const Slot* s = g_slot_table[idx].load(std::memory_order_acquire);
++  if (!s) return false;
++  *out = s->dll + "!" + s->name;
++  return true;
++}
++
+ void CallThunk(Ctx& c, gaddr thunk) {
+   const bool x64 = g_proc->x64;
+   const gaddr off = thunk - ThunkBase();
+@@ -176,6 +188,10 @@ void CallThunk(Ctx& c, gaddr thunk) {
+       t_wd_hle_ret = saved_ret;
+     }
+   };
++  // The crash report's call history (x86/crash_report.h): one ring entry
++  // per call, no locks.
++  crash::HleScope history(c, s->dll.c_str(), s->name.c_str(), d.nargs, ret,
++                          CurrentThread()->stack_hi);
+   uint64_t r;
+   {
+     Inside inside(s->name.c_str(), ret);
+@@ -184,7 +200,13 @@ void CallThunk(Ctx& c, gaddr thunk) {
+     if (s->serialised) sl = std::unique_lock<std::recursive_mutex>(serial_mu);
      r = d.fn(c);
    }
++  if (crash::g_crash_test_armed) crash::CrashTestHook(s->dll.c_str(), s->name.c_str(), &r);
    if (trace) TraceF("[%04X]   -> %llX\n", CurrentThread()->tid, (unsigned long long)r);
 +  // Outside every import again: a safe point for the platform's periodic
 +  // upkeep (Process::service). One counter per thread; the time check is
@@ -6272,6 +7692,28 @@ index 26eaf92..423faad 100644
    if (x64) {
      c.rax = r;
      c.rsp += 8;  // the caller pops its own arguments
+@@ -192,6 +214,7 @@ void CallThunk(Ctx& c, gaddr thunk) {
+     c.eax = uint32_t(r);
+     c.esp += 4 + (d.nargs > 0 ? 4 * uint32_t(d.nargs) : 0);
+   }
++  history.End(c, r);
+ }
+ 
+ gaddr ThunkFor(const std::string& dll, const std::string& name) {
+diff --git a/src/x86/hle.h b/src/x86/hle.h
+index d5ddb3b..e888a4e 100644
+--- a/src/x86/hle.h
++++ b/src/x86/hle.h
+@@ -140,6 +140,9 @@ bool HasHandler(const std::string& lib, const std::string& name);
+ // unimplemented one is fatal and names it). Used for COM vtables.
+ gaddr ThunkFor(const std::string& lib, const std::string& name);
+ 
++// "dll!name" of the import a thunk address stands for (crash reports).
++bool ThunkName(gaddr thunk, std::string* out);
++
+ // Called by Dispatch for any address in the thunk region.
+ void CallThunk(Ctx& c, gaddr thunk);
+ 
 diff --git a/src/x86/lifted.h b/src/x86/lifted.h
 index af4eba7..3245c4e 100644
 --- a/src/x86/lifted.h
@@ -6385,11 +7827,46 @@ index 0000000..1a26633
 +}
 +
 +}  // namespace recomp::mmx
+diff --git a/src/x86/process.cpp b/src/x86/process.cpp
+index ca8677e..b11e63a 100644
+--- a/src/x86/process.cpp
++++ b/src/x86/process.cpp
+@@ -68,6 +68,13 @@ constexpr size_t kHostStack = 256u << 20;
+ 
+ Thread* CurrentThread() { return t_current; }
+ 
++void ForEachGuestThread(void (*fn)(const Thread& t, void* arg), void* arg) {
++  std::unique_lock<std::mutex> l(g_threads_mu, std::try_to_lock);
++  if (!l.owns_lock()) return;
++  for (const auto& [tid, o] : g_threads)
++    if (o.t) fn(*o.t, arg);
++}
++
+ uint32_t GuestProcessorCount() {
+   unsigned n = std::thread::hardware_concurrency();
+   return std::clamp<unsigned>(n, 2, 8);  // capped: 2002 code may assume few
 diff --git a/src/x86/runtime.h b/src/x86/runtime.h
-index 0524460..95c3386 100644
+index 0524460..dee281d 100644
 --- a/src/x86/runtime.h
 +++ b/src/x86/runtime.h
-@@ -67,6 +67,12 @@ struct Process {
+@@ -25,6 +25,16 @@ struct GameConfig {
+   // $XDG_DATA_HOME/<id>, and dev/test switches are read from environment
+   // variables named <ID>_<SWITCH> (GAME_TRACE, ...; runtime/env.h).
+   std::string id;
++  // For crash reports (x86/crash_report.h), all optional. version and
++  // build_id (a commit hash, say) are printed in the report's header.
++  // symbol_files are tab-separated tables, one function per line, the
++  // entry address in hex in the first column and its name in the last
++  // (a header line is skipped): they name the addresses the report shows.
++  // crash_context may emit extra lines (the current level, settings); it
++  // runs inside the fatal path and must not take locks.
++  std::string version, build_id;
++  std::vector<std::string> symbol_files;
++  void (*crash_context)(void (*emit)(const char* line)) = nullptr;
+ };
+ 
+ // Processors reported to the game (PEB, GetSystemInfo): never 1. Games
+@@ -67,6 +77,15 @@ struct Process {
    // Services the host's window system for the guest (Win32: SDL events to
    // window messages), after each presented frame (x86/present.h).
    void (*pump_events)() = nullptr;
@@ -6399,9 +7876,23 @@ index 0524460..95c3386 100644
 +  // presenting or asking for messages, as it does loading a level. It must
 +  // decide itself whether it is due and on the right thread.
 +  void (*service)() = nullptr;
++  // Extra lines for crash reports (command line, settings, loaded libraries
++  // of the platform); same rules as GameConfig::crash_context.
++  void (*crash_context)(void (*emit)(const char* line)) = nullptr;
  };
  
  extern Process* g_proc;
+@@ -158,6 +177,10 @@ uint32_t RunMainThreadBeside(Thread* t, const std::function<uint64_t(Ctx&)>& bod
+ // InitDispatch has run).
+ bool IsLifted(gaddr va);
+ 
++// Calls fn for each guest thread not yet freed (tid, stack range). Gives
++// up silently if the thread table is locked (a fatal path may not wait).
++void ForEachGuestThread(void (*fn)(const Thread& t, void* arg), void* arg);
++
+ // Per-user data directory: $XDG_DATA_HOME/<id>, else ~/.local/share/<id>
+ // (~/Library/Application Support/<id> on macOS) (settings, saves, the guest's C: drive, crash and hang reports).
+ std::string DataDir();
 diff --git a/src/x86/x87.cpp b/src/x86/x87.cpp
 index 360c805..6032d76 100644
 --- a/src/x86/x87.cpp
@@ -6965,7 +8456,7 @@ index 0000000..468bfe2
 +  return g_fail ? 1 : 0;
 +}
 diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
-index b670495..d2e4259 100644
+index b670495..3850439 100644
 --- a/tests/x86/CMakeLists.txt
 +++ b/tests/x86/CMakeLists.txt
 @@ -21,7 +21,7 @@ set_tests_properties(x87_fast PROPERTIES TIMEOUT 300)
@@ -6977,6 +8468,280 @@ index b670495..d2e4259 100644
    add_executable(x87_fast_mutation_${_m} x87_fast_test.cpp "${RECOMP_ROOT}/src/x86/x87.cpp")
    target_include_directories(x87_fast_mutation_${_m} PRIVATE "${RECOMP_ROOT}/src")
    target_compile_features(x87_fast_mutation_${_m} PRIVATE cxx_std_20)
+@@ -60,6 +60,16 @@ target_link_libraries(hle_dup_test PRIVATE recomp_x86)
+ add_test(NAME hle_dup COMMAND hle_dup_test)
+ set_tests_properties(hle_dup PROPERTIES PASS_REGULAR_EXPRESSION "test.dll!Twice is registered twice")
+ 
++# crash_report_test: the crash report of a child process that makes HLE
++# calls and takes an unhandled guest fault (history, first-fault snapshot,
++# long host backtrace), and the HLE ring's wraparound.
++add_executable(crash_report_test crash_report_test.cpp)
++target_include_directories(crash_report_test PRIVATE ${RECOMP_ROOT}/src)
++target_link_libraries(crash_report_test PRIVATE recomp_x86)
++target_compile_options(crash_report_test PRIVATE -O1 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer)
++add_test(NAME crash_report COMMAND crash_report_test)
++set_tests_properties(crash_report PROPERTIES TIMEOUT 120)
++
+ # runtime_thread_test: guest faults, thread exits and the watchdog (Linux).
+ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+   add_executable(runtime_thread_test runtime_thread_test.cpp)
+diff --git a/tests/x86/crash_report_test.cpp b/tests/x86/crash_report_test.cpp
+new file mode 100644
+index 0000000..a3059e8
+--- /dev/null
++++ b/tests/x86/crash_report_test.cpp
+@@ -0,0 +1,251 @@
++// crash_report_test: the crash report (x86/crash_report.h) of a process that
++// makes HLE calls and then takes a host fault in guest code nobody handles.
++// The test runs itself in child processes:
++//   --crash  HLE calls, a warning, a guest fault 20 host frames deep that
++//            the (platform) exception dispatch does not handle; the
++//            parent then reads the report file the child left;
++//   --ring   more HLE calls than the ring holds, then WriteReport to a
++//            temporary file: only the newest kHleRing remain, newest last.
++
++#include <fcntl.h>
++#include <signal.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <fstream>
++#include <sstream>
++#include <string>
++
++#include "x86/crash_report.h"
++#include "x86/hle.h"
++#include "x86/lifted.h"
++#include "x86/runtime.h"
++
++using namespace recomp;
++
++namespace {
++
++int failures = 0;
++void Check(bool ok, const char* what) {
++  if (!ok) {
++    std::printf("FAIL: %s\n", what);
++    failures++;
++  }
++}
++
++constexpr gaddr kFault = 0x07000000;  // in the 32-bit arena, never committed
++
++HLE("test.dll", Ping, 3) { return hle::Arg(c, 0) + 1; }
++HLE("test.dll", Pong, 1) { return 0; }
++
++// One guest-style call: the arguments and a return address on the guest
++// stack, then the thunk, as lifted code reaches an import.
++uint64_t Call(Ctx& c, const char* name, std::initializer_list<uint32_t> args) {
++  const gaddr thunk = hle::ThunkFor("test.dll", name);
++  c.esp -= 4 * uint32_t(args.size());
++  uint32_t i = 0;
++  for (uint32_t a : args) Wr32(c.esp + 4 * i++, a);
++  c.esp -= 4;
++  Wr32(c.esp, 0x00401234);  // the "return address"
++  hle::CallThunk(c, thunk);
++  return c.eax;
++}
++
++// Deep host recursion standing in for nested lifted functions (they keep
++// frame records, so the host backtrace walks them); faults at the bottom.
++void (*volatile g_recurse)(int) = nullptr;
++__attribute__((noinline)) void Recurse(int depth) {
++  if (depth == 0) {
++    *reinterpret_cast<volatile uint8_t*>(g_guest_base + kFault) = 1;
++    return;
++  }
++  g_recurse(depth - 1);
++  asm volatile("" ::: "memory");  // not a tail call
++}
++
++void LiftedLike(Ctx& c) {  // the "function" at 0x00401000
++  // Two guest frames for the ebp chain.
++  c.esp -= 0x40;
++  c.ebp = c.esp;
++  Wr32(c.ebp, c.ebp + 0x20);
++  Wr32(c.ebp + 4, 0x00401010);
++  Wr32(c.ebp + 0x20, 0);
++  Wr32(c.ebp + 0x24, 0x00401020);
++  g_recurse = Recurse;
++  Recurse(20);
++}
++
++const LiftedFn kFns[] = {{0x00401000, LiftedLike}, {0x00401010, LiftedLike}};
++
++Process& Setup() {
++  RegisterLiftedFunctions(kFns, 2);
++  GameConfig g;
++  g.id = "crashtest";
++  g.version = "9.9.9";
++  g.build_id = "abc123";
++  g.crash_context = [](void (*emit)(const char*)) { emit("game context line"); };
++  Process& p = StartProcess(g, ".", false);
++  p.vm.Init(&p.mem, 0x00010000, kThunkBase);
++  p.code.push_back({0x00400000, 0x10000});
++  p.guest_fault = [](Ctx&, bool, gaddr) { return false; };  // nobody handles it
++  InitDispatch();
++  crash::AddModule("test.exe", 0x00400000, 0x10000);
++  return p;
++}
++
++int ChildCrash() {
++  Process& p = Setup();
++  (void)p;
++  Thread* t = CreateGuestThread(0);
++  RunMainThread(t, [&](Ctx& c) -> uint64_t {
++    Call(c, "Ping", {1, 2, 3});
++    Call(c, "Pong", {0xBEEF});
++    WarnF("test warning before the crash\n");
++    CallGuest(c, 0x00401000, {});
++    return 0;
++  });
++  return 0;
++}
++
++int ChildRing() {
++  Setup();
++  Thread* t = CreateGuestThread(0);
++  int bad = 0;
++  RunMainThread(t, [&](Ctx& c) -> uint64_t {
++    for (uint32_t i = 0; i < 300; i++) Call(c, "Ping", {0x1000 + i, 0, 0});
++    Call(c, "Pong", {0x7777});
++    FILE* f = std::tmpfile();
++    crash::WriteReport(f, "ring test");
++    std::rewind(f);
++    std::string all, line;
++    char b[512];
++    while (std::fgets(b, sizeof b, f)) all += b;
++    std::fclose(f);
++    // 301 calls were made; the newest 256 remain: Ping(0x1000 + 45)
++    // up to Ping(0x1000 + 299), then Pong.
++    auto has = [&](const char* s) { return all.find(s) != std::string::npos; };
++    if (!has("last 256 of 301 HLE calls")) bad |= 1;
++    if (!has("test.dll!Ping(102D, 0, 0)")) bad |= 2;   // the oldest kept: i = 45
++    if (has("test.dll!Ping(102C,")) bad |= 4;         // one older is gone
++    if (has("test.dll!Ping(1000,")) bad |= 8;
++    if (!has("test.dll!Pong(7777)")) bad |= 16;
++    size_t newest = all.find("test.dll!Pong(7777)"), prevp = all.find("test.dll!Ping(102D,");
++    if (newest < prevp) bad |= 32;  // newest last
++    std::printf("ring check bits %d\n", bad);
++    return 0;
++  });
++  return bad;
++}
++
++// --bench: the cost of the call history per HLE call (not run by ctest).
++int Bench() {
++  Setup();
++  Thread* t = CreateGuestThread(0);
++  RunMainThread(t, [&](Ctx& c) -> uint64_t {
++    constexpr int kN = 5000000;
++    auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
++    const gaddr thunk = hle::ThunkFor("test.dll", "Pong");
++    const uint32_t esp0 = c.esp;
++    for (int rep = 0; rep < 3; rep++) {
++      double t0 = now();
++      for (int i = 0; i < kN; i++) {  // the whole CallThunk, history included
++        c.esp = esp0 - 8;
++        Wr32(c.esp, 0x00401234);
++        Wr32(c.esp + 4, 1);
++        hle::CallThunk(c, thunk);
++      }
++      double t1 = now();
++      for (int i = 0; i < kN; i++) {  // the history alone
++        c.esp = esp0 - 8;
++        crash::HleScope h(c, "test.dll", "Pong", 1, 0x00401234, 0x00110000);
++        h.End(c, 0);
++        asm volatile("" ::: "memory");
++      }
++      double t2 = now();
++      std::printf("CallThunk %.1f ns/call, of which the call history %.1f ns\n",
++                  (t1 - t0) / kN * 1e9, (t2 - t1) / kN * 1e9);
++    }
++    return 0;
++  });
++  return 0;
++}
++
++std::string Slurp(const std::string& path) {
++  std::ifstream f(path);
++  std::stringstream ss;
++  ss << f.rdbuf();
++  return ss.str();
++}
++
++int Run(const char* self, const char* mode, const std::string& data, std::string* out) {
++  pid_t pid = fork();
++  if (pid == 0) {
++    setenv("XDG_DATA_HOME", data.c_str(), 1);
++    int fd = open((data + "/stderr.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
++    dup2(fd, 2);
++    execl(self, self, mode, (char*)nullptr);
++    _exit(127);
++  }
++  int st = 0;
++  waitpid(pid, &st, 0);
++  *out = Slurp(data + "/stderr.txt");
++  return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  if (argc > 1 && !std::strcmp(argv[1], "--crash")) return ChildCrash();
++  if (argc > 1 && !std::strcmp(argv[1], "--ring")) return ChildRing();
++  if (argc > 1 && !std::strcmp(argv[1], "--bench")) return Bench();
++
++  char tmpl[] = "/tmp/crash_report_test.XXXXXX";
++  const std::string data = mkdtemp(tmpl);
++  std::string err;
++
++  // The wraparound of the HLE ring.
++  int rc = Run(argv[0], "--ring", data, &err);
++  Check(rc == 0, "the ring keeps the newest 256 calls, newest last");
++  if (rc != 0) std::printf("ring child: exit %d\n%s\n", rc, err.c_str());
++
++  // A guest fault nobody handles.
++  rc = Run(argv[0], "--crash", data, &err);
++  Check(rc == 4, "an unhandled guest fault exits with 4");
++  std::string report;
++  if (DIR* d = opendir((data + "/crashtest/crashes").c_str())) {
++    while (dirent* e = readdir(d))
++      if (std::strncmp(e->d_name, "crash-", 6) == 0)
++        report = Slurp(data + "/crashtest/crashes/" + e->d_name);
++    closedir(d);
++  }
++  Check(!report.empty(), "a crash report file is written");
++  Check(err.find("crash report saved to ") != std::string::npos, "stderr names the report");
++  auto has = [&](const char* s) { return report.find(s) != std::string::npos; };
++  Check(has("program: crashtest 9.9.9  build abc123"), "version and build are in the header");
++  Check(has("test.dll!Ping(1, 2, 3)") && has("test.dll!Pong(BEEF)"), "HLE history with arguments");
++  Check(has("-> 2 ") && has("[pop 3]"), "HLE results and stack effect");
++  Check(has("SIGSEGV write of guest address 07000000") || has("SIGBUS write of guest address 07000000"),
++        "the first fault is recorded");
++  Check(has("NOT FINISHED when the process died"), "an unfinished fault is marked");
++  Check(has("ret 00401010  test.exe+0x1010  f_00401010+0x0"), "guest frames are named");
++  Check(has("test warning before the crash"), "recent warnings are included");
++  Check(has("test.exe") && has("00400000-00410000"), "modules are listed");
++  Check(has("game context line"), "the game's context hook runs");
++  size_t from = report.find("host frames from the fault");
++  int frames = 0;
++  if (from != std::string::npos) {
++    size_t end = report.find("\n\n", from);
++    for (size_t p = report.find("          #", from); p != std::string::npos && p < end;
++         p = report.find("          #", p + 1))
++      frames++;
++  }
++  std::printf("host frames from the fault: %d\n", frames);
++  Check(frames > 13, "the host backtrace of the fault is longer than 13 frames");
++  if (failures) std::printf("--- report ---\n%s\n--- stderr ---\n%s\n", report.c_str(), err.c_str());
++  return failures ? 1 : 0;
++}
 diff --git a/tests/x86/x87_fast_test.cpp b/tests/x86/x87_fast_test.cpp
 index f0e2cd8..8d08356 100644
 --- a/tests/x86/x87_fast_test.cpp
