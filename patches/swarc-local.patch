@@ -1,8 +1,19 @@
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
-index c8e55e3..dc1719e 100644
+index c8e55e3..2bde608 100644
 --- a/platforms/win32/CMakeLists.txt
 +++ b/platforms/win32/CMakeLists.txt
-@@ -80,6 +80,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
+@@ -41,6 +41,10 @@ add_library(recomp_win32 SHARED
+ target_include_directories(recomp_win32 PUBLIC src)
+ target_link_libraries(recomp_win32 PUBLIC recomp_x86 recomp_pe SDL3::SDL3
+                       PRIVATE recomp_gfx)  # user32: gfx::FitRect, gfx/present.h
++if(APPLE)
++  target_link_libraries(recomp_win32 PRIVATE "-framework CoreText" "-framework CoreGraphics"
++                        "-framework CoreFoundation")
++endif()
+ # Nothing in a game refers to an HLE module's symbols: keep the linker
+ # from dropping them where it links --as-needed (ld64 keeps every dylib).
+ if(NOT APPLE)
+@@ -80,6 +84,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
  add_library(recomp_dinput8 SHARED src/win32/dinput8.cpp)
  target_link_libraries(recomp_dinput8 PUBLIC recomp_win32 recomp_xinput)
  
@@ -207,10 +218,18 @@ index ba9ae15..8afcbde 100644
    Wr32(Arg(c, 1), 1);
    return D3D_OK;
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
-index 34266a6..9416bd7 100644
+index 34266a6..6c97948 100644
 --- a/platforms/win32/src/win32/ddraw.cpp
 +++ b/platforms/win32/src/win32/ddraw.cpp
-@@ -43,7 +43,10 @@ using guest::DDSURFACEDESC2;
+@@ -28,6 +28,7 @@
+ #include "runtime/gfx/present.h"
+ #include "runtime/log.h"
+ #include "win32/ddraw_impl.h"
++#include "win32/gdi32_dc.h"
+ #include "win32/hle.h"
+ #include "win32/input_state.h"
+ #include "win32/kernel32_state.h"
+@@ -43,7 +44,10 @@ using guest::DDSURFACEDESC2;
  namespace {
  
  constexpr guest::GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
@@ -221,7 +240,7 @@ index 34266a6..9416bd7 100644
  constexpr guest::GUID kIID_IDirectDrawGammaControl = {0x69C11C3E, 0xB46B, 0x11D1, {0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E}};
  
  // GameConfig::video_memory_mb, with 8 MB in use (the primary surface).
-@@ -312,7 +315,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
+@@ -312,7 +316,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
      w = PrimaryWidth();
      h = PrimaryHeight();
      fmt = PrimaryFormat();
@@ -232,7 +251,7 @@ index 34266a6..9416bd7 100644
      auto prim = NewSurface(Surface::Kind::Primary, w, h, fmt,
                             caps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM |
                                 DDSCAPS_FRONTBUFFER,
-@@ -616,6 +621,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
+@@ -616,6 +622,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
    return DD_OK;
  }
  
@@ -253,7 +272,7 @@ index 34266a6..9416bd7 100644
  HLE("ddraw.dll", DirectDrawCreateEx, 4) {
    uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
    if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
-@@ -632,7 +651,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+@@ -632,7 +652,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -264,7 +283,7 @@ index 34266a6..9416bd7 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -802,7 +823,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
+@@ -802,7 +824,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::QueryInterface", DDS7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -276,20 +295,32 @@ index 34266a6..9416bd7 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -1015,8 +1039,38 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+@@ -1015,8 +1040,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
    return DDERR_NOCOLORKEY;
  }
  
 +// The game takes a GDI DC of a surface for its text drawing; SwARc's GDI
 +// calls are state-less, so a stable pseudo handle is enough.
 +HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetDC", DDS7_GetDC, 2) {
-+  Self(c);
-+  if (Arg(c, 1)) Wr32(Arg(c, 1), 0x00E00040u);
++  Surface* s = Self(c);
++  if (!s->mem) AllocMem(*s);
++  uint32_t hdc = 0x00E00040u;
++  if (!OnGpu(*s))
++    hdc = GdiAcquireSurfaceDC(s->mem, s->width, s->height, s->pitch, s->fmt);
++  else {
++    static bool warned = false;
++    if (!warned) {
++      warned = true;
++      WarnF("ddraw: GetDC on a GPU surface: GDI output is discarded\n");
++    }
++  }
++  if (Arg(c, 1)) Wr32(Arg(c, 1), hdc);
 +  return DD_OK;
 +}
 +
 +HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::ReleaseDC", DDS7_ReleaseDC, 2) {
 +  Self(c);
++  if (!OnGpu(*Self(c))) GdiReleaseSurfaceDC(Arg(c, 1));
 +  return DD_OK;
 +}
 +
@@ -832,21 +863,562 @@ index 0000000..4ac2dfa
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..cc72ec5 100644
+index 1a1132e..08d8324 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
-@@ -9,6 +9,7 @@
+@@ -1,14 +1,28 @@
+-// gdi32: device contexts, fonts and metrics. The game draws through
+-// DirectDraw; GDI is only queried (metrics, device caps). Drawing calls
+-// succeed without output. If the game turns out to render glyphs through
+-// GDI (TextOutW/GetDIBits suggest IME text), real rasterisation goes here.
++// gdi32: device contexts, fonts and metrics. The game draws its UI through
++// DirectDraw; GDI text/fills into a surface DC are rasterised here so the
++// game can Blit them as usual.
+ 
+ #include <atomic>
++#include <cmath>
+ #include <cstring>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <vector>
+ 
++#ifdef __APPLE__
++#include <CoreFoundation/CoreFoundation.h>
++#include <CoreGraphics/CoreGraphics.h>
++#include <CoreText/CoreText.h>
++#endif
++
++#include "runtime/gfx/device.h"
  #include "runtime/log.h"
++#include "win32/gdi32_dc.h"
++#include "win32/ddraw_types.h"
  #include "win32/hle.h"
  #include "win32/input_state.h"
 +#include "win32/kernel32_state.h"
  
  namespace recomp::hle {
  namespace {
-@@ -86,5 +87,127 @@ HLE("gdi32.dll", GetDIBits, 7) {
+@@ -16,21 +30,475 @@ namespace {
+ std::atomic<uint32_t> g_next_gdi{0x00E00010};
+ uint32_t NewGdi() { return g_next_gdi += 0x10; }
+ 
++struct LogFont {
++  int32_t lfHeight = 0, lfWidth = 0, lfEscapement = 0, lfOrientation = 0, lfWeight = 0;
++  uint8_t lfItalic = 0, lfUnderline = 0, lfStrikeOut = 0, lfCharSet = 0;
++  uint8_t lfOutPrecision = 0, lfClipPrecision = 0, lfQuality = 0, lfPitchAndFamily = 0;
++  char lfFaceName[32] = {};
++};
++
++struct GdiFont {
++  LogFont lf{};
++#ifdef __APPLE__
++  CTFontRef ct = nullptr;
++#endif
++};
++
++struct SurfaceDC {
++  uint32_t mem = 0;
++  int w = 0, h = 0;
++  uint32_t pitch = 0;
++  gfx::Format fmt = gfx::Format::Unknown;
++  uint32_t font = 0;
++  uint32_t text_color = 0;       // COLORREF
++  uint32_t bk_color = 0xFFFFFF;  // COLORREF
++  int bk_mode = 2;               // OPAQUE
++  int text_align = 0;
++};
++
++std::recursive_mutex g_mu;
++std::unordered_map<uint32_t, GdiFont> g_fonts;
++std::unordered_map<uint32_t, SurfaceDC> g_dcs;
++std::atomic<uint32_t> g_next_dc{0x00D10000};
++
++uint32_t ColorRefToArgb(uint32_t cr) {
++  return 0xFF000000u | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
++}
++
++void AppendUtf8(std::string& out, uint32_t cp) {
++  if (cp < 0x80) {
++    out.push_back(char(cp));
++  } else if (cp < 0x800) {
++    out.push_back(char(0xC0 | (cp >> 6)));
++    out.push_back(char(0x80 | (cp & 0x3F)));
++  } else {
++    out.push_back(char(0xE0 | (cp >> 12)));
++    out.push_back(char(0x80 | ((cp >> 6) & 0x3F)));
++    out.push_back(char(0x80 | (cp & 0x3F)));
++  }
++}
++
++// Windows-1250 (the Polish release's ANSI page) to UTF-8.
++std::string Cp1250ToUtf8(const std::string& s) {
++  static const uint16_t kHigh[128] = {
++      0x20AC, 0x003F, 0x201A, 0x003F, 0x201E, 0x2026, 0x2020, 0x2021,
++      0x003F, 0x2030, 0x0160, 0x2039, 0x015A, 0x0164, 0x017D, 0x0179,
++      0x003F, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
++      0x003F, 0x2122, 0x0161, 0x203A, 0x015B, 0x0165, 0x017E, 0x017A,
++      0x00A0, 0x02C7, 0x02D8, 0x0141, 0x00A4, 0x0104, 0x00A6, 0x00A7,
++      0x00A8, 0x00A9, 0x015E, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x017B,
++      0x00B0, 0x00B1, 0x02DB, 0x0142, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
++      0x00B8, 0x0105, 0x015F, 0x00BB, 0x013D, 0x02DD, 0x013E, 0x017C,
++      0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
++      0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
++      0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
++      0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
++      0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
++      0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
++      0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
++      0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
++  };
++  std::string out;
++  out.reserve(s.size() + 8);
++  for (unsigned char ch : s) {
++    if (ch < 0x80)
++      out.push_back(char(ch));
++    else
++      AppendUtf8(out, kHigh[ch - 0x80]);
++  }
++  return out;
++}
++
++std::string GuestTextRaw(uint32_t va, int32_t count) {
++  if (!va) return {};
++  if (count < 0) return GStr(va);
++  std::string s;
++  s.resize(size_t(count));
++  std::memcpy(s.data(), GPtr(va), s.size());
++  return s;
++}
++
++std::string GuestText(uint32_t va, int32_t count) {
++  return Cp1250ToUtf8(GuestTextRaw(va, count));
++}
++
++// A rendered text line: premultiplied RGBA, top-down, with `pad` transparent px.
++struct TextBitmap {
++  int w = 0, h = 0, pad = 2;
++  int text_w = 0, text_h = 0;
++  std::vector<uint8_t> rgba;
++};
++
++#ifdef __APPLE__
++CTFontRef MakeCtFont(const GdiFont& gf, double* ascent, double* descent, double* leading) {
++  std::string face(gf.lf.lfFaceName, strnlen(gf.lf.lfFaceName, sizeof gf.lf.lfFaceName));
++  if (face.empty()) face = "Times New Roman";
++  CFStringRef cfFace = CFStringCreateWithCString(kCFAllocatorDefault, face.c_str(),
++                                                  kCFStringEncodingUTF8);
++  double size = std::abs(double(gf.lf.lfHeight));
++  if (size < 1) size = 16;
++  CTFontRef ct = CTFontCreateWithName(cfFace, size, nullptr);
++  CFRelease(cfFace);
++  if (gf.lf.lfItalic || gf.lf.lfWeight >= 700) {
++    CTFontSymbolicTraits traits = 0;
++    if (gf.lf.lfItalic) traits |= kCTFontTraitItalic;
++    if (gf.lf.lfWeight >= 700) traits |= kCTFontTraitBold;
++    CTFontRef styled = CTFontCreateCopyWithSymbolicTraits(ct, size, nullptr, traits, traits);
++    if (styled) {
++      CFRelease(ct);
++      ct = styled;
++    }
++  }
++  if (ascent) *ascent = CTFontGetAscent(ct);
++  if (descent) *descent = CTFontGetDescent(ct);
++  if (leading) *leading = CTFontGetLeading(ct);
++  return ct;
++}
++
++TextBitmap RenderLine(const GdiFont& gf, const std::string& utf8, uint32_t argb) {
++  TextBitmap out;
++  double ascent = 0, descent = 0, leading = 0;
++  CTFontRef ct = MakeCtFont(gf, &ascent, &descent, &leading);
++  CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, utf8.c_str(),
++                                               kCFStringEncodingUTF8);
++  CFMutableAttributedStringRef attr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0);
++  CFAttributedStringReplaceString(attr, CFRangeMake(0, 0), str);
++  CFRelease(str);
++  CFRange all = CFRangeMake(0, CFAttributedStringGetLength(attr));
++  CFAttributedStringSetAttribute(attr, all, kCTFontAttributeName, ct);
++  double cr = double((argb >> 16) & 0xFF) / 255.0;
++  double cg = double((argb >> 8) & 0xFF) / 255.0;
++  double cb = double(argb & 0xFF) / 255.0;
++  CGColorRef col = CGColorCreateGenericRGB(cr, cg, cb, 1.0);
++  CFAttributedStringSetAttribute(attr, all, kCTForegroundColorAttributeName, col);
++  CFRelease(col);
++  CTLineRef line = CTLineCreateWithAttributedString(attr);
++  CFRelease(attr);
++  double tw = 0;
++  double asc = 0, desc = 0, lead = 0;
++  tw = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
++  out.pad = 2;
++  out.text_w = int(std::ceil(tw));
++  out.text_h = int(std::ceil(asc + desc + lead));
++  out.w = std::max(1, out.text_w + 2 * out.pad);
++  out.h = std::max(1, out.text_h + 2 * out.pad);
++  out.rgba.assign(size_t(out.w) * out.h * 4, 0);
++  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
++  CGContextRef ctx = CGBitmapContextCreate(
++      out.rgba.data(), out.w, out.h, 8, size_t(out.w) * 4, cs,
++      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
++  CGColorSpaceRelease(cs);
++  if (ctx) {
++    CGContextSetShouldAntialias(ctx, true);
++    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
++    CGContextSetTextPosition(ctx, out.pad, desc + out.pad);
++    CTLineDraw(line, ctx);
++    CGContextRelease(ctx);
++  }
++  CFRelease(line);
++  CFRelease(ct);
++  return out;
++}
++#endif
++
++void BlendTextBitmap(SurfaceDC& dc, const TextBitmap& tb, int x, int y,
++                     const guest::RECT* clip) {
++  if (!dc.mem || tb.rgba.empty()) return;
++  int bpp = gfx::BitsPerPixel(dc.fmt) / 8;
++  if (!bpp) return;
++  int cl = 0, ct = 0, cr = dc.w, cb = dc.h;
++  if (clip) {
++    cl = std::max(cl, int(clip->left));
++    ct = std::max(ct, int(clip->top));
++    cr = std::min(cr, int(clip->right));
++    cb = std::min(cb, int(clip->bottom));
++  }
++  for (int sy = 0; sy < tb.h; sy++) {
++    int dy = y + sy;
++    if (dy < ct || dy >= cb) continue;
++    for (int sx = 0; sx < tb.w; sx++) {
++      int dx = x + sx;
++      if (dx < cl || dx >= cr) continue;
++      const uint8_t* sp = &tb.rgba[(size_t(sy) * tb.w + sx) * 4];
++      uint32_t a = sp[3];
++      if (!a) continue;
++      uint8_t* dp = GPtr(dc.mem + uint32_t(dy) * dc.pitch + uint32_t(dx * bpp));
++      uint32_t d = gfx::DecodePixel(dp, dc.fmt);
++      uint32_t dr = (d >> 16) & 0xFF, dg = (d >> 8) & 0xFF, db = d & 0xFF;
++      uint32_t r = uint32_t(sp[0]) + dr * (255 - a) / 255;
++      uint32_t g = uint32_t(sp[1]) + dg * (255 - a) / 255;
++      uint32_t b = uint32_t(sp[2]) + db * (255 - a) / 255;
++      gfx::EncodePixel(dp, dc.fmt, 0xFF000000u | (r << 16) | (g << 8) | b);
++    }
++  }
++}
++
++void FillRectDc(SurfaceDC& dc, const guest::RECT& r, uint32_t argb) {
++  if (!dc.mem) return;
++  int bpp = gfx::BitsPerPixel(dc.fmt) / 8;
++  if (!bpp) return;
++  int l = std::max(0, int(r.left)), t = std::max(0, int(r.top));
++  int rr = std::min(dc.w, int(r.right)), bb = std::min(dc.h, int(r.bottom));
++  for (int y = t; y < bb; y++)
++    for (int x = l; x < rr; x++)
++      gfx::EncodePixel(GPtr(dc.mem + uint32_t(y) * dc.pitch + uint32_t(x * bpp)),
++                       dc.fmt, argb);
++}
++
++const GdiFont* FindFont(uint32_t handle) {
++  auto it = g_fonts.find(handle);
++  if (it != g_fonts.end()) return &it->second;
++  static const GdiFont kDefault = [] {
++    GdiFont f;
++    f.lf.lfHeight = -16;
++    std::strncpy(f.lf.lfFaceName, "Times New Roman", sizeof f.lf.lfFaceName - 1);
++    return f;
++  }();
++  return &kDefault;
++}
++
++void DrawTextBitmap(SurfaceDC& dc, uint32_t font, const std::string& utf8,
++                    uint32_t argb, int x, int y, const guest::RECT* clip) {
++#ifdef __APPLE__
++  TextBitmap tb = RenderLine(*FindFont(font), utf8, argb);
++  BlendTextBitmap(dc, tb, x - tb.pad, y - tb.pad, clip);
++#else
++  (void)dc; (void)font; (void)utf8; (void)argb; (void)x; (void)y; (void)clip;
++#endif
++}
++
++// Measures one line with the selected font, in pixels.
++void MeasureLine(uint32_t font, const std::string& utf8, int* tw, int* th) {
++#ifdef __APPLE__
++  const GdiFont& gf = *FindFont(font);
++  double ascent = 0, descent = 0, leading = 0;
++  CTFontRef ct = MakeCtFont(gf, &ascent, &descent, &leading);
++  CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, utf8.c_str(),
++                                               kCFStringEncodingUTF8);
++  CFMutableAttributedStringRef attr = CFAttributedStringCreateMutable(kCFAllocatorDefault, 0);
++  CFAttributedStringReplaceString(attr, CFRangeMake(0, 0), str);
++  CFRelease(str);
++  CFAttributedStringSetAttribute(attr, CFRangeMake(0, CFAttributedStringGetLength(attr)),
++                                 kCTFontAttributeName, ct);
++  CTLineRef line = CTLineCreateWithAttributedString(attr);
++  double asc = 0, desc = 0, lead = 0;
++  double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
++  *tw = int(std::ceil(w));
++  *th = int(std::ceil(asc + desc + lead));
++  CFRelease(line);
++  CFRelease(attr);
++  CFRelease(ct);
++#else
++  *tw = int(utf8.size()) * 8;
++  *th = 16;
++#endif
++}
++
++std::vector<std::string> SplitLines(const std::string& s) {
++  std::vector<std::string> out;
++  size_t start = 0;
++  while (start <= s.size()) {
++    size_t nl = s.find('\n', start);
++    if (nl == std::string::npos) {
++      std::string line = s.substr(start);
++      if (!line.empty() && line.back() == '\r') line.pop_back();
++      out.push_back(line);
++      break;
++    }
++    std::string line = s.substr(start, nl - start);
++    if (!line.empty() && line.back() == '\r') line.pop_back();
++    out.push_back(line);
++    start = nl + 1;
++  }
++  if (out.empty()) out.push_back("");
++  return out;
++}
++
++// Greedy word wrap for DT_WORDBREAK; words longer than the rect break by
++// character so text stays inside the box instead of overflowing columns.
++void WrapLines(uint32_t font, const std::string& line, int max_w,
++               std::vector<std::string>& out) {
++  auto fits = [&](const std::string& s) {
++    int w = 0, h = 0;
++    MeasureLine(font, s, &w, &h);
++    return w <= max_w;
++  };
++  auto add_long_word = [&](const std::string& word, std::string& cur) {
++    for (char ch : word) {
++      std::string next = cur + ch;
++      if (!cur.empty() && !fits(next)) {
++        out.push_back(cur);
++        cur.assign(1, ch);
++      } else {
++        cur = std::move(next);
++      }
++    }
++  };
++  std::string cur;
++  size_t i = 0;
++  while (i < line.size()) {
++    while (i < line.size() && line[i] == ' ') i++;
++    if (i >= line.size()) break;
++    size_t e = i;
++    while (e < line.size() && line[e] != ' ') e++;
++    std::string word = line.substr(i, e - i);
++    i = e;
++    if (cur.empty()) {
++      if (fits(word)) cur = word;
++      else add_long_word(word, cur);
++    } else if (fits(cur + " " + word)) {
++      cur += " " + word;
++    } else {
++      out.push_back(cur);
++      cur.clear();
++      if (fits(word)) cur = word;
++      else add_long_word(word, cur);
++    }
++  }
++  if (!cur.empty()) out.push_back(cur);
++  if (out.empty()) out.push_back("");
++}
++
++void DrawTextDc(SurfaceDC& dc, const std::string& utf8, const guest::RECT& r, uint32_t flags) {
++  std::vector<std::string> raw_lines = SplitLines(utf8);
++  std::vector<std::string> lines;
++  int rect_w = r.right - r.left;
++  if ((flags & 0x10) && rect_w > 0) {  // DT_WORDBREAK
++    for (const std::string& line : raw_lines) WrapLines(dc.font, line, rect_w, lines);
++  } else {
++    lines = std::move(raw_lines);
++  }
++  int line_h = 16;
++  int max_w = 0;
++  for (const std::string& line : lines) {
++    int w = 0, h = 0;
++    MeasureLine(dc.font, line, &w, &h);
++    line_h = std::max(line_h, h);
++    max_w = std::max(max_w, w);
++  }
++  if (flags & 0x400) return;  // DT_CALCRECT handled by caller
++  int rect_h = r.bottom - r.top;
++  int total_h = line_h * int(lines.size());
++  int y = r.top;
++  if (flags & 4)  // DT_VCENTER
++    y = r.top + std::max(0, (rect_h - total_h) / 2);
++  else if (flags & 8)  // DT_BOTTOM
++    y = r.bottom - total_h;
++  guest::RECT clip = r;
++  for (const std::string& line : lines) {
++    int w = 0, h = 0;
++    MeasureLine(dc.font, line, &w, &h);
++    int x = r.left;
++    if (flags & 1)  // DT_CENTER
++      x = r.left + std::max(0, (rect_w - w) / 2);
++    else if (flags & 2)  // DT_RIGHT
++      x = r.right - w;
++    DrawTextBitmap(dc, dc.font, line, ColorRefToArgb(dc.text_color), x, y,
++                   (flags & 0x100) ? nullptr : &clip);
++    y += line_h;
++  }
++}
++
++}  // namespace
++
++uint32_t GdiAcquireSurfaceDC(uint32_t mem, int w, int h, uint32_t pitch, gfx::Format fmt) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t hdc = ++g_next_dc;
++  SurfaceDC dc;
++  dc.mem = mem;
++  dc.w = w;
++  dc.h = h;
++  dc.pitch = pitch;
++  dc.fmt = fmt;
++  g_dcs[hdc] = dc;
++  return hdc;
++}
++
++void GdiReleaseSurfaceDC(uint32_t hdc) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  g_dcs.erase(hdc);
++}
++
+ // Stock objects get fixed handles so repeated GetStockObject calls agree.
+ HLE("gdi32.dll", GetStockObject, 1) { return 0x00E00000u | (Arg(c, 0) & 0xFF); }
+-HLE("gdi32.dll", CreateFontA, 14) { return NewGdi(); }
+-HLE("gdi32.dll", CreateFontIndirectA, 1) { return NewGdi(); }
++
++HLE("gdi32.dll", CreateFontA, 14) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  GdiFont f;
++  f.lf.lfHeight = int32_t(Arg(c, 0));
++  f.lf.lfWidth = int32_t(Arg(c, 1));
++  f.lf.lfEscapement = int32_t(Arg(c, 2));
++  f.lf.lfOrientation = int32_t(Arg(c, 3));
++  f.lf.lfWeight = int32_t(Arg(c, 4));
++  f.lf.lfItalic = uint8_t(Arg(c, 5));
++  f.lf.lfUnderline = uint8_t(Arg(c, 6));
++  f.lf.lfStrikeOut = uint8_t(Arg(c, 7));
++  f.lf.lfCharSet = uint8_t(Arg(c, 8));
++  f.lf.lfOutPrecision = uint8_t(Arg(c, 9));
++  f.lf.lfClipPrecision = uint8_t(Arg(c, 10));
++  f.lf.lfQuality = uint8_t(Arg(c, 11));
++  f.lf.lfPitchAndFamily = uint8_t(Arg(c, 12));
++  std::string face = GStr(Arg(c, 13));
++  std::strncpy(f.lf.lfFaceName, face.c_str(), sizeof f.lf.lfFaceName - 1);
++  uint32_t h = NewGdi();
++  g_fonts[h] = f;
++  return h;
++}
++
++HLE("gdi32.dll", CreateFontIndirectA, 1) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  GdiFont f;
++  if (Arg(c, 0)) std::memcpy(&f.lf, GPtr(Arg(c, 0)), sizeof f.lf);
++  uint32_t h = NewGdi();
++  g_fonts[h] = f;
++  return h;
++}
++
+ HLE("gdi32.dll", CreateHatchBrush, 2) { return NewGdi(); }
+ HLE("gdi32.dll", CreateSolidBrush, 1) { return NewGdi(); }
+ HLE("gdi32.dll", CreateCompatibleDC, 1) { return NewGdi(); }
+ HLE("gdi32.dll", CreateCompatibleBitmap, 3) { return NewGdi(); }
+-HLE("gdi32.dll", DeleteObject, 1) { return 1; }
++HLE("gdi32.dll", DeleteObject, 1) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  g_fonts.erase(Arg(c, 0));
++  return 1;
++}
+ HLE("gdi32.dll", DeleteDC, 1) { return 1; }
+-HLE("gdi32.dll", SelectObject, 2) { return 0x00E00000u; }
++HLE("gdi32.dll", SelectObject, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  uint32_t hdc = Arg(c, 0), obj = Arg(c, 1);
++  auto it = g_dcs.find(hdc);
++  if (it == g_dcs.end()) return 0x00E00000u;
++  uint32_t old = it->second.font;
++  if (g_fonts.count(obj)) it->second.font = obj;
++  else if (obj == 0 || (obj & 0xFFFFFF00u) == 0x00E00000u) it->second.font = obj;
++  return old;
++}
+ 
+-HLE("gdi32.dll", SetBkMode, 2) { return 2; }      // previous: OPAQUE
+-HLE("gdi32.dll", SetTextColor, 2) { return 0; }
+-HLE("gdi32.dll", SetBkColor, 2) { return 0xFFFFFF; }
++HLE("gdi32.dll", SetBkMode, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 2;
++  int old = it->second.bk_mode;
++  it->second.bk_mode = int(Arg(c, 1));
++  return uint32_t(old);
++}
++HLE("gdi32.dll", SetTextColor, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 0;
++  uint32_t old = it->second.text_color;
++  it->second.text_color = Arg(c, 1);
++  return old;
++}
++HLE("gdi32.dll", SetBkColor, 2) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 0xFFFFFF;
++  uint32_t old = it->second.bk_color;
++  it->second.bk_color = Arg(c, 1);
++  return old;
++}
+ 
+ HLE("gdi32.dll", GetDeviceCaps, 2) {
+   switch (Arg(c, 1)) {
+@@ -77,7 +545,30 @@ HLE("gdi32.dll", GetCharWidthA, 4) {
+ }
+ 
+ HLE("gdi32.dll", TextOutW, 5) { return 1; }
+-HLE("gdi32.dll", ExtTextOutA, 8) { return 1; }
++HLE("gdi32.dll", ExtTextOutA, 8) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 1;
++  SurfaceDC& dc = it->second;
++  uint32_t options = Arg(c, 3), rect_va = Arg(c, 4);
++  guest::RECT r{0, 0, dc.w, dc.h};
++  if (rect_va) r = *reinterpret_cast<guest::RECT*>(GPtr(rect_va));
++  if (options & 2) FillRectDc(dc, r, ColorRefToArgb(dc.bk_color));  // ETO_OPAQUE
++  std::string text = GuestText(Arg(c, 5), int32_t(Arg(c, 6)));
++  if (!text.empty()) {
++    int x = int32_t(Arg(c, 1)), y = int32_t(Arg(c, 2));
++    if (dc.bk_mode == 2) {
++      int tw = 0, th = 0;
++      MeasureLine(dc.font, text, &tw, &th);
++      guest::RECT bg{x, y, x + tw, y + th};
++      FillRectDc(dc, bg, ColorRefToArgb(dc.bk_color));
++    }
++    guest::RECT clip{0, 0, dc.w, dc.h};
++    DrawTextBitmap(dc, dc.font, text, ColorRefToArgb(dc.text_color), x, y,
++                   (options & 4) ? &r : &clip);
++  }
++  return 1;
++}
+ HLE("gdi32.dll", GetPixel, 3) { return 0; }
+ HLE("gdi32.dll", DPtoLP, 3) { return 1; }
+ 
+@@ -86,5 +577,182 @@ HLE("gdi32.dll", GetDIBits, 7) {
    return 0;
  }
  
+-}  // namespace
 +
 +// ---- remaining GDI surface the game imports ----------------------------------------
 +// SwARc's GDI layer is query-only (the game draws through DirectDraw), so
@@ -891,11 +1463,14 @@ index 1a1132e..cc72ec5 100644
 +HLE("gdi32.dll", RealizePalette, 1) { return 0; }
 +HLE("gdi32.dll", GetSystemPaletteEntries, 4) { return 0; }
 +HLE("gdi32.dll", GetObjectA, 3) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
 +  uint32_t h = Arg(c, 0), cb = Arg(c, 1), out = Arg(c, 2);
 +  if (!h || !out || !cb) return 0;
-+  uint32_t n = std::min<uint32_t>(cb, 60);
++  uint32_t n = std::min<uint32_t>(cb, sizeof(LogFont));
 +  std::memset(GPtr(out), 0, n);
-+  return n;
++  if (auto it = g_fonts.find(h); it != g_fonts.end())
++    std::memcpy(GPtr(out), &it->second.lf, n);
++  return cb;
 +}
 +HLE("gdi32.dll", GetObjectType, 1) { return 0x19; }  // OBJ_PEN
 +
@@ -947,7 +1522,21 @@ index 1a1132e..cc72ec5 100644
 +HLE("gdi32.dll", PolyBezierTo, 3) { return 1; }
 +HLE("gdi32.dll", PolyDraw, 3) { return 1; }
 +HLE("gdi32.dll", PatBlt, 6) { return 1; }
-+HLE("gdi32.dll", TextOutA, 5) { return 1; }
++HLE("gdi32.dll", TextOutA, 5) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 1;
++  SurfaceDC& dc = it->second;
++  std::string text = GuestText(Arg(c, 3), int32_t(Arg(c, 4)));
++  int x = int32_t(Arg(c, 1)), y = int32_t(Arg(c, 2));
++  if (!text.empty() && dc.bk_mode == 2) {
++    int tw = 0, th = 0;
++    MeasureLine(dc.font, text, &tw, &th);
++    FillRectDc(dc, guest::RECT{x, y, x + tw, y + th}, ColorRefToArgb(dc.bk_color));
++  }
++  DrawTextBitmap(dc, dc.font, text, ColorRefToArgb(dc.text_color), x, y, nullptr);
++  return 1;
++}
 +HLE("gdi32.dll", SetPixel, 4) { return 0; }
 +HLE("gdi32.dll", SetDIBitsToDevice, 12) { return 0; }
 +HLE("gdi32.dll", StretchDIBits, 13) { return 0; }
@@ -959,18 +1548,76 @@ index 1a1132e..cc72ec5 100644
 +HLE("gdi32.dll", PtVisible, 3) { return 1; }
 +HLE("gdi32.dll", StartDocA, 2) { return 1; }
 +HLE("gdi32.dll", GetTextExtentPoint32A, 4) {
-+  std::string s = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
-+  uint32_t n = uint32_t(Arg(c, 2));
-+  if (n < s.size()) s.resize(n);
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  std::string s = GuestText(Arg(c, 1), int32_t(Arg(c, 2)));
++  uint32_t font = 0;
++  if (auto it = g_dcs.find(Arg(c, 0)); it != g_dcs.end()) font = it->second.font;
++  int w = 8 * int(s.size()), h = 16;
++  MeasureLine(font, Cp1250ToUtf8(GuestTextRaw(Arg(c, 1), int32_t(Arg(c, 2)))), &w, &h);
 +  if (Arg(c, 3)) {
-+    Wr32(Arg(c, 3), uint32_t(s.size() * 8));
-+    Wr32(Arg(c, 3) + 4, 16);
++    Wr32(Arg(c, 3), uint32_t(w));
++    Wr32(Arg(c, 3) + 4, uint32_t(h));
 +  }
 +  return 1;
 +}
 +
- }  // namespace
++HLE("user32.dll", DrawTextA, 5) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(Arg(c, 0));
++  if (it == g_dcs.end()) return 16;
++  SurfaceDC& dc = it->second;
++  std::string text = GuestText(Arg(c, 1), int32_t(Arg(c, 2)));
++  uint32_t rect_va = Arg(c, 3), flags = Arg(c, 4);
++  guest::RECT r{0, 0, dc.w, dc.h};
++  if (rect_va) r = *reinterpret_cast<guest::RECT*>(GPtr(rect_va));
++  if (flags & 0x400) {  // DT_CALCRECT
++    std::vector<std::string> lines = SplitLines(text);
++    int max_w = 0, total_h = 0;
++    int wrap_w = (flags & 0x10) ? std::max(0, int(r.right - r.left)) : 0;
++    std::vector<std::string> wrapped;
++    if (wrap_w) {
++      for (const std::string& line : lines) WrapLines(dc.font, line, wrap_w, wrapped);
++      lines = std::move(wrapped);
++    }
++    for (const std::string& line : lines) {
++      int w = 0, h = 16;
++      MeasureLine(dc.font, line, &w, &h);
++      max_w = std::max(max_w, w);
++      total_h += h;
++    }
++    if (rect_va) {
++      guest::RECT out = r;
++      out.right = out.left + max_w;
++      out.bottom = out.top + total_h;
++      *reinterpret_cast<guest::RECT*>(GPtr(rect_va)) = out;
++    }
++    return uint32_t(total_h);
++  }
++  DrawTextDc(dc, text, r, flags);
++  return uint32_t(std::max(16, int(r.bottom - r.top)));
++}
++
  }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/gdi32_dc.h b/platforms/win32/src/win32/gdi32_dc.h
+new file mode 100644
+index 0000000..9fb1443
+--- /dev/null
++++ b/platforms/win32/src/win32/gdi32_dc.h
+@@ -0,0 +1,14 @@
++#pragma once
++// A DirectDraw surface handed to GDI as an HDC: GDI text and fills land in
++// the surface's guest memory, then the game Blits it as usual.
++#include <cstdint>
++
++#include "runtime/gfx/device.h"
++#include "win32/ddraw_types.h"
++
++namespace recomp::hle {
++
++uint32_t GdiAcquireSurfaceDC(uint32_t mem, int w, int h, uint32_t pitch, gfx::Format fmt);
++void GdiReleaseSurfaceDC(uint32_t hdc);
++
++}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
 index b2449dd..1cd659e 100644
 --- a/platforms/win32/src/win32/hle.cpp
@@ -1884,7 +2531,7 @@ index 4aa597a..d23f536 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..479a2bc 100644
+index d72bda4..16e3b13 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -521,7 +521,16 @@ void HandleSdlEvent(const SDL_Event& e) {
@@ -1905,7 +2552,24 @@ index d72bda4..479a2bc 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -1086,6 +1095,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -923,6 +932,7 @@ void InjectTestInput() {
+         q.push_back(motion(t, std::atof(a), std::atof(b)));
+       } else if (c == "click") {
+         bool right = n >= 3 && std::string(a) == "right";
++        double hold = n >= 4 ? std::atof(b) : 0.08;
+         SDL_Event e{};
+         e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+         e.button.button = right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+@@ -931,7 +941,7 @@ void InjectTestInput() {
+         q.push_back({t, e});
+         e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+         e.button.down = false;
+-        q.push_back({t + 0.08, e});
++        q.push_back({t + std::max(0.0, hold), e});
+       } else if (c == "key" && n >= 3) {
+         SDL_Scancode sc = SDL_GetScancodeFromName(a);
+         if (sc == SDL_SCANCODE_UNKNOWN) {
+@@ -1086,6 +1096,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -1928,7 +2592,7 @@ index d72bda4..479a2bc 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1123,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1124,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -1936,7 +2600,7 @@ index d72bda4..479a2bc 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1177,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1178,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -1953,7 +2617,7 @@ index d72bda4..479a2bc 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1250,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1251,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -1962,7 +2626,7 @@ index d72bda4..479a2bc 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1326,6 +1362,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1363,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -1970,7 +2634,7 @@ index d72bda4..479a2bc 100644
    return 1;
  }
  
-@@ -1583,7 +1620,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1621,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -1979,7 +2643,7 @@ index d72bda4..479a2bc 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -2133,12 +2170,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2171,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -1993,6 +2657,14 @@ index d72bda4..479a2bc 100644
    return uint32_t(g_cursor_count);
  }
  
+@@ -2308,7 +2341,6 @@ HLE("user32.dll", BeginPaint, 2) {
+ }
+ HLE("user32.dll", EndPaint, 2) { return 1; }
+ HLE("user32.dll", FillRect, 3) { return 1; }
+-HLE("user32.dll", DrawTextA, 5) { return 16; }
+ HLE("user32.dll", DrawFrameControl, 4) { return 1; }
+ 
+ // ---- clipboard (not wired to the host yet) --------------------------------------------
 @@ -2319,6 +2351,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }

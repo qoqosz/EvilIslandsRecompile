@@ -34,6 +34,8 @@
   (movd/movq, paddw, pmullw, pmulhw, punpcklbw/lwd, packuswb, pand/por/pxor,
   psllw/psrlw, reg/imm forms) and verifies lift report has no MMX
   unimplemented sites.
+- `tools/check_gdi_text.py`: screenshot check that the difficulty panel text
+  (Polish cp1250) is rasterised and visible.
 - Fixed software-cursor/host-pointer mismatch: in DirectDraw exclusive mode
   SwARc now maps the free host pointer absolutely instead of accumulating a
   virtual cursor from (0,0) (unless the game clips/grabs the pointer or
@@ -48,11 +50,15 @@
 - Two benign traces at menu/loading: `AIL_set_sample_volume: unknown sample
   handle 00000000()` and `SuspendThread on a running thread is not supported`.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).
-- GDI drawing calls are stubs; if menus/text render through GDI rather than
-  DirectDraw/D3D they will be invisible. Visual check still needed (screencapture
-  unavailable in this environment).
+- GDI text/fills into memory-backed surface HDCs work, but GDI bitmaps/icons,
+  clipping regions, coordinate transforms and many 2D primitives are still
+  stubs; some UI button art or screens using those may be incomplete. Options
+  and tutorial text layout (word wrap/spacing) should be visually compared
+  against the original after recent wrapping changes.
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
 
 ## Next step
-- Test menu navigation/clicks with real and scripted input; implement remaining
-  frequent unimplemented imports if hit; fix audio sample-handle warning.
+- Continue past the intro tutorial: advance/respond to dialogue and exercise
+  character movement/camera/world interaction with scripted input; check the
+  next unimplemented imports (advapi32/comctl32/shell32/gdi32 etc.) and fix
+  the Miles sample-handle warning.
