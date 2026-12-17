@@ -251,6 +251,30 @@
   broke key rebinding (double-click a binding, it turns red, press a key).
   Not confirmed with a real mouse. Check: check_keymap.
 
+- Cursor lag and the wait-cursor ("beachball") fixed. The game draws its own
+  pointer into its frame (cursor object at 0x7C7BD8, per-frame draw 0x5E54A0
+  after the 3D scene, composed as (background AND mask) OR colour; a second
+  routine, 0x5E5690, draws it on its own thread every 41 ms while a level
+  loads), so it showed the pointer position read at the start of the frame
+  plus the pacing sleep, the vsync and the compositor: about 30-55 ms behind
+  the mouse (measured: first cursor read to present 13 ms median, 9 ms of it
+  the frame-pacing sleep), and frozen during loads. Now the OS cursor is made
+  from the game's own image and hot spot (src/ei_cursor.cpp, SwARc
+  `GameConfig::host_cursor`/`skip_blit`, docs in SwARc
+  platforms/win32/docs/host_cursor.md) and follows the pointer at display
+  rate; the game's own blits of it are skipped while it is shown. Automated
+  runs keep the game's cursor (`EVILISLANDS_HOST_CURSOR=1` forces the host
+  one, `=0` the game's), so check_cursor still checks the game's position.
+  The wait cursor: the guest runs on the main thread and a level load made no
+  message calls or presents for up to 1 s (tutorial island, 4.6 s into a new
+  game; no 2 s gap was reproduced, the user's machine is slower under load),
+  so no events were served. SwARc's import dispatcher now calls a platform
+  service hook every 256 imports that pumps the events (queued for the game
+  as Windows would) when 40 ms passed without a pump; worst gap 1027 ms ->
+  137 ms. Checks: check_host_cursor, check_responsive, test_ei_cursor, SwARc
+  `host_cursor` ctest. Not verified by eye here (the OS cursor is not in
+  screenshots): how the cursor feels, its size in fullscreen and after Cmd+F.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.

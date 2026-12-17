@@ -29,7 +29,7 @@ set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOM
 # The version reaches code through a generated header (build dir only).
 configure_file(src/ei_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/ei_gen/ei_version.h" @ONLY)
 
-add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
+add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp src/ei_cursor.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
 target_include_directories(evilislands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/ei_gen")
 target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original")
 target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink recomp_dsound recomp_d3d7 recomp_dinput recomp_dmusic)

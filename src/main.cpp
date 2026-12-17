@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "ei_cursor.h"
 #include "ei_version.h"
 #include "game_dir.h"
 #include "runtime/log.h"
@@ -95,6 +96,10 @@ int main(int argc, char** argv) {
   }
   game.window_title = "Evil Islands";  // the game leaves its window untitled
   game.max_fps = 60;
+  // The game draws its pointer in its own 25 Hz routine; the OS cursor
+  // follows the mouse at display rate and keeps moving while a level loads.
+  game.host_cursor = ei::HostCursor;
+  game.skip_blit = ei::SkipCursorBlit;
 
   for (const char* key : {"CD-ROM PATH", "RESOURCES PATH", "WORK PATH", "SUPPORT PATH"}) {
     std::string value = game.guest_dir + "\\";

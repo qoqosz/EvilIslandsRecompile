@@ -126,6 +126,42 @@ index c8e55e3..c68bf6e 100644
  # Direct3D 9 and D3DX 9 over gfx::Device.
  add_library(recomp_d3d9 SHARED src/win32/d3d9.cpp
    src/win32/d3d9_draw.cpp src/win32/d3d9_resource.cpp
+diff --git a/platforms/win32/docs/host_cursor.md b/platforms/win32/docs/host_cursor.md
+new file mode 100644
+index 0000000..2c80fd0
+--- /dev/null
++++ b/platforms/win32/docs/host_cursor.md
+@@ -0,0 +1,30 @@
++# Host cursor and event service
++
++For a game that draws its own pointer into the frame (GameConfig::
++host_cursor, skip_blit; win32/host_cursor.h):
++
++- `host_cursor` fills the image the game would draw now (game pixels,
++  ARGB, hot spot, whether it is shown). It runs on the main thread every
++  8 ms or so from PumpHostEvents, also while the guest is busy, and may read
++  guest memory; `HostCursorServices::read_surface` gives it a DirectDraw
++  surface's pixels as ARGB.
++- The OS cursor is made from it (SDL_CreateColorCursor, sized in points by
++  how the frame is scaled into the window, with an alternate image at the
++  display's pixel density) and cached per image and scale. It follows the
++  pointer at display rate.
++- While it is shown (the game wants one and the pointer is free: not in
++  relative mode, not clipped, not re-centred by SetCursorPos in the last
++  250 ms) `skip_blit` is asked about every DirectDraw Blt/BltFast, and the
++  ones that paint the game's cursor into the frame are skipped. Otherwise
++  the game's own drawing stays. Automated runs (<ID>_BACKGROUND) keep the
++  game's drawing unless <ID>_HOST_CURSOR=1; =0 turns the host cursor off.
++- Dev aids: <ID>_HOST_CURSOR_LOG=1 (on/off, each new shape),
++  <ID>_HOST_CURSOR_DUMP=dir (each shape as a BMP).
++
++Process::service (x86/runtime.h) is called by a thread running guest code
++every 256 imports it makes, outside any import. Win32's handler
++(ServiceHost) pumps the host events if the main thread has not for 40 ms,
++so a level load that makes no message calls and presents nothing still
++serves the window system (and the host cursor keeps changing shape). The
++events only go into the queues, as they do at the post-present pump.
++<ID>_PUMP_LOG=1 reports every stretch of more than 250 ms without a pump.
 diff --git a/platforms/win32/docs/miles.md b/platforms/win32/docs/miles.md
 index 0a35722..6ee3ccc 100644
 --- a/platforms/win32/docs/miles.md
@@ -787,7 +823,7 @@ index 0000000..13bcd29
 +
 +}  // namespace recomp
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
-index 34266a6..6c97948 100644
+index 34266a6..92d30a0 100644
 --- a/platforms/win32/src/win32/ddraw.cpp
 +++ b/platforms/win32/src/win32/ddraw.cpp
 @@ -28,6 +28,7 @@
@@ -820,7 +856,47 @@ index 34266a6..6c97948 100644
      auto prim = NewSurface(Surface::Kind::Primary, w, h, fmt,
                             caps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM |
                                 DDSCAPS_FRONTBUFFER,
-@@ -616,6 +622,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
+@@ -443,6 +449,39 @@ bool InSurface(const guest::RECT& r, const Surface& s) {
+          r.right <= s.width && r.bottom <= s.height;
+ }
+ 
++// GameConfig::skip_blit: a blit that paints the game's own cursor into the
++// frame, while the host cursor stands in for it.
++bool SkipCursorBlit(uint32_t caller, const Surface& dst, const guest::RECT& dr) {
++  const win32::GameConfig& g = Game();
++  if (!g.skip_blit || !HostCursorActive()) return false;
++  const win32::BlitTarget t = dst.kind == Surface::Kind::Primary      ? win32::BlitTarget::Primary
++                              : dst.kind == Surface::Kind::BackBuffer ? win32::BlitTarget::BackBuffer
++                                                                       : win32::BlitTarget::Other;
++  return g.skip_blit({caller, t, dr.right - dr.left, dr.bottom - dr.top});
++}
++
++// win32::SurfaceReader: the pixels of a system-memory surface as 0xFFRRGGBB.
++bool ReadSurfaceArgb(uint32_t surface, int x, int y, int w, int h, uint32_t* out) {
++  Surface* s = com::As<Surface>(surface);
++  if (!s || !s->mem || OnGpu(*s) || gfx::IsCompressed(s->fmt) || w <= 0 || h <= 0 || x < 0 ||
++      y < 0 || x + w > s->width || y + h > s->height)
++    return false;
++  const uint32_t bytes = gfx::BitsPerPixel(s->fmt) / 8;
++  if (!bytes || bytes > 4) return false;
++  for (int j = 0; j < h; j++)
++    for (int i = 0; i < w; i++)
++      out[j * w + i] = gfx::DecodePixel(GPtr(s->mem) + uint32_t(y + j) * s->pitch +
++                                            uint32_t(x + i) * bytes,
++                                        s->fmt) |
++                       0xFF000000u;
++  return true;
++}
++
++const bool g_reader_registered = [] {
++  SetSurfaceReader(&ReadSurfaceArgb);
++  return true;
++}();
++
+ // Memory-to-memory blit with optional stretch (nearest) and source key.
+ void BlitMem(Surface& dst, const guest::RECT& dr, Surface& src,
+              const guest::RECT& sr, bool key, uint32_t keyval) {
+@@ -616,6 +655,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
    return DD_OK;
  }
  
@@ -841,7 +917,7 @@ index 34266a6..6c97948 100644
  HLE("ddraw.dll", DirectDrawCreateEx, 4) {
    uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
    if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
-@@ -632,7 +652,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+@@ -632,7 +685,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -852,7 +928,7 @@ index 34266a6..6c97948 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -802,7 +824,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
+@@ -802,7 +857,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::QueryInterface", DDS7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -864,7 +940,23 @@ index 34266a6..6c97948 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -1015,8 +1040,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+@@ -965,6 +1023,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
+   guest::RECT dr = ReadRect(drect, *dst);
+   guest::RECT sr = src ? ReadRect(srect, *src) : guest::RECT{};
+   if (!InSurface(dr, *dst) || (src && !InSurface(sr, *src))) return DDERR_INVALIDRECT;
++  if (SkipCursorBlit(Rd32(c.esp), *dst, dr)) return DD_OK;
+   return BltImpl(*dst, dr, src, sr, key, keyval, fill, zfill, fillv);
+ }
+ 
+@@ -978,6 +1037,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
+   if (!InSurface(sr, *src) || x > dst->width || y > dst->height) return DDERR_INVALIDRECT;
+   guest::RECT dr{x, y, x + (sr.right - sr.left), y + (sr.bottom - sr.top)};
+   if (!InSurface(dr, *dst)) return DDERR_INVALIDRECT;
++  if (SkipCursorBlit(Rd32(c.esp), *dst, dr)) return DD_OK;
+   bool key = (flags & 1) && src->has_ck_src;  // DDBLTFAST_SRCCOLORKEY
+   return BltImpl(*dst, dr, src, sr, key, src->ck_src.dwColorSpaceLowValue,
+                  false, false, 0);
+@@ -1015,8 +1075,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
    return DDERR_NOCOLORKEY;
  }
  
@@ -2488,6 +2580,113 @@ index b2449dd..1cd659e 100644
        "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
    return dlls;
  }
+diff --git a/platforms/win32/src/win32/host_cursor.h b/platforms/win32/src/win32/host_cursor.h
+new file mode 100644
+index 0000000..da62df8
+--- /dev/null
++++ b/platforms/win32/src/win32/host_cursor.h
+@@ -0,0 +1,101 @@
++#pragma once
++// The host (OS) cursor for games that draw their own pointer into the
++// frame. A software cursor moves only when the game next draws a frame
++// (and, with a frame cap and a swap chain, a few frames later it shows);
++// the OS cursor follows the pointer at display rate, keeps moving while a
++// loading screen holds the guest thread, and costs the game nothing.
++//
++// The game supplies, through GameConfig::host_cursor, the image it would
++// draw and its hot spot, and through GameConfig::skip_blit which of its
++// blits paint that cursor into the frame (those are then skipped while the
++// host cursor is shown). Everything here is generic; knowing where the
++// game keeps its cursor is the game's.
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <vector>
++
++namespace recomp::win32 {
++
++// A cursor image in game pixels, straight (not premultiplied) alpha.
++struct HostCursorImage {
++  bool visible = false;  // the game would draw it now
++  int w = 0, h = 0;
++  int hot_x = 0, hot_y = 0;
++  std::vector<uint32_t> argb;  // w * h, 0xAARRGGBB
++};
++
++// Copies the w x h pixels at (x, y) of the DirectDraw surface whose COM
++// pointer is `surface` (guest address) as 0xFFRRGGBB. False if the surface
++// is unknown or the rectangle outside it.
++using SurfaceReader = bool (*)(uint32_t surface, int x, int y, int w, int h, uint32_t* out);
++
++// What a host_cursor hook may use.
++struct HostCursorServices {
++  SurfaceReader read_surface = nullptr;
++};
++
++// How the game's DirectDraw blit is classified for GameConfig::skip_blit.
++enum class BlitTarget { Primary, BackBuffer, Other };
++struct BlitInfo {
++  uint32_t caller;  // guest return address of the Blt / BltFast call
++  BlitTarget dst;
++  int w, h;         // size of the destination rectangle
++};
++
++// ---- pure helpers (host_cursor_test) ------------------------------------------------
++
++// The cursor's size in host points: game pixels shown at `points_per_px`
++// (the frame's scale into the window, 1 when it is not scaled), at least 1.
++inline int CursorPoints(int game_px, float points_per_px) {
++  return std::max(1, int(std::lround(double(game_px) * double(points_per_px))));
++}
++
++// Scales a straight-alpha ARGB image to ow x oh. Averages the covered
++// source pixels weighted by area and by alpha (so a transparent
++// neighbour does not darken an edge); an exact multiple or the same size
++// is a plain copy or replication.
++inline std::vector<uint32_t> ScaleCursor(const uint32_t* src, int w, int h, int ow, int oh) {
++  std::vector<uint32_t> out(size_t(ow) * size_t(oh), 0);
++  if (w <= 0 || h <= 0 || ow <= 0 || oh <= 0) return out;
++  for (int y = 0; y < oh; y++) {
++    const double y0 = double(y) * h / oh, y1 = double(y + 1) * h / oh;
++    for (int x = 0; x < ow; x++) {
++      const double x0 = double(x) * w / ow, x1 = double(x + 1) * w / ow;
++      double a = 0, r = 0, g = 0, b = 0, area = 0;
++      for (int sy = int(y0); sy < h && sy < y1; sy++) {
++        const double wy = std::min(y1, double(sy + 1)) - std::max(y0, double(sy));
++        for (int sx = int(x0); sx < w && sx < x1; sx++) {
++          const double wgt = wy * (std::min(x1, double(sx + 1)) - std::max(x0, double(sx)));
++          const uint32_t p = src[size_t(sy) * w + sx];
++          const double pa = double(p >> 24) * wgt;
++          a += pa;
++          r += double((p >> 16) & 255) * pa;
++          g += double((p >> 8) & 255) * pa;
++          b += double(p & 255) * pa;
++          area += wgt;
++        }
++      }
++      if (area <= 0 || a <= 0) continue;
++      const auto q = [](double v) { return uint32_t(std::clamp(std::lround(v), 0L, 255L)); };
++      out[size_t(y) * ow + x] =
++          q(a / area) << 24 | q(r / a) << 16 | q(g / a) << 8 | q(b / a);
++    }
++  }
++  return out;
++}
++
++// The hot spot in a cursor scaled from `from` to `to` pixels.
++inline int ScaleHot(int hot, int from, int to) {
++  if (from <= 0) return 0;
++  return std::clamp(int(std::lround(double(hot) * to / from)), 0, std::max(to - 1, 0));
++}
++
++// Whether a periodic service is due: `last_ns` is when it last ran (0:
++// never), `interval_ns` its period. Tolerates a clock that moved back.
++inline bool ServiceDue(uint64_t now_ns, uint64_t last_ns, uint64_t interval_ns) {
++  return last_ns == 0 || now_ns < last_ns || now_ns - last_ns >= interval_ns;
++}
++
++}  // namespace recomp::win32
 diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
 index 125a80d..2fd142a 100644
 --- a/platforms/win32/src/win32/kernel32.cpp
@@ -3613,7 +3812,7 @@ index d09f448..dcabbf3 100644
  
  bool MilesDriverOpen() {
 diff --git a/platforms/win32/src/win32/process.cpp b/platforms/win32/src/win32/process.cpp
-index 78e8890..9c71a84 100644
+index 78e8890..b2d63da 100644
 --- a/platforms/win32/src/win32/process.cpp
 +++ b/platforms/win32/src/win32/process.cpp
 @@ -8,6 +8,7 @@
@@ -3632,11 +3831,27 @@ index 78e8890..9c71a84 100644
    Process& p = StartProcess(game, game_dir, PeImage::IsX64File(exe_path));
    p.thread_init = InitTeb;
    p.thread_exit = FinishThread;
+@@ -186,6 +188,7 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+     return hle::RaiseAccessViolation(c, write, uint32_t(addr));
+   };
+   p.pump_events = PumpHostEvents;
++  p.service = ServiceHost;
+   w.game_args = game_args;
+   std::string err;
+   if (!w.img.Load(exe_path, p.mem, &err, 0, hle::ImportThunk))
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
-index b95bb79..1c4e2db 100644
+index b95bb79..6e001fb 100644
 --- a/platforms/win32/src/win32/process.h
 +++ b/platforms/win32/src/win32/process.h
-@@ -31,6 +31,18 @@ struct GameConfig : recomp::GameConfig {
+@@ -8,6 +8,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "win32/host_cursor.h"
+ #include "win32/pe_image.h"
+ #include "x86/runtime.h"
+ 
+@@ -31,6 +32,18 @@ struct GameConfig : recomp::GameConfig {
      std::string key, name, value;
    };
    std::vector<RegistryString> registry;
@@ -3655,7 +3870,27 @@ index b95bb79..1c4e2db 100644
  
    // Optional: where the game keeps its own cursor and how it scales
    // pointer movement, for games that re-centre the pointer every frame
-@@ -53,6 +65,22 @@ struct GameConfig : recomp::GameConfig {
+@@ -40,6 +53,19 @@ struct GameConfig : recomp::GameConfig {
+   bool (*game_cursor)(uint32_t userdata, int32_t* x, int32_t* y, float* kx,
+                       float* ky) = nullptr;
+ 
++  // Optional: for a game that draws its own pointer into the frame (see
++  // host_cursor.h). host_cursor fills the image the game would draw now
++  // (called every few milliseconds on the main thread, also while the
++  // guest is busy loading; it may read guest memory) and returns false if
++  // the game has no cursor to show yet. skip_blit says whether a DirectDraw
++  // blit paints that cursor into the frame; those are skipped while the
++  // host cursor is shown, which it is while the pointer is free (not
++  // grabbed, clipped or re-centred by the game). <ID>_HOST_CURSOR=0 keeps
++  // the game's own drawing; =1 shows the host cursor in automated
++  // (<ID>_BACKGROUND) runs too, where it is off by default.
++  bool (*host_cursor)(const HostCursorServices& services, HostCursorImage* out) = nullptr;
++  bool (*skip_blit)(const BlitInfo& blit) = nullptr;
++
+   // How a game window that covers the whole screen the game sees (a
+   // fullscreen window after a display mode change, DirectDraw exclusive
+   // mode) is shown on the host. The frame keeps its aspect either way
+@@ -53,6 +79,22 @@ struct GameConfig : recomp::GameConfig {
    };
    Fullscreen fullscreen = Fullscreen::Desktop;
  
@@ -3937,14 +4172,16 @@ index 4aa597a..7172a21 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..d28a770 100644
+index d72bda4..6abde5b 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
-@@ -26,9 +26,11 @@
+@@ -26,9 +26,13 @@
  
  #include "runtime/display.h"
  #include "runtime/log.h"
++#include "runtime/env.h"
 +#include "win32/gdi32_dc.h"
++#include "win32/host_cursor.h"
  #include "win32/hle.h"
  #include "win32/input_state.h"
  #include "win32/kernel32_state.h"
@@ -3952,7 +4189,7 @@ index d72bda4..d28a770 100644
  #include "win32/user32_window.h"
  #include "win32/win32.h"
  #include "runtime/gfx/present.h"
-@@ -427,6 +429,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
+@@ -427,6 +431,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
    Post(hwnd, active ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
  }
  
@@ -3963,7 +4200,7 @@ index d72bda4..d28a770 100644
  void HandleSdlEvent(const SDL_Event& e) {
    switch (e.type) {
      case SDL_EVENT_QUIT: {
-@@ -455,6 +461,21 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -455,6 +463,21 @@ void HandleSdlEvent(const SDL_Event& e) {
        uint8_t vk = VkFromScancode(e.key.scancode);
        if (!h || !vk) break;
        bool down = e.type == SDL_EVENT_KEY_DOWN;
@@ -3985,7 +4222,7 @@ index d72bda4..d28a770 100644
        bool was_down = g_key_down[GenericVk(vk)];
        SetKey(vk, down);
        SetKey(GenericVk(vk), down);
-@@ -521,7 +542,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -521,7 +544,16 @@ void HandleSdlEvent(const SDL_Event& e) {
        }
        AttachClip();
        bool clipped = g_clip.on && g_clip.hwnd == h;
@@ -4003,7 +4240,7 @@ index d72bda4..d28a770 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -585,7 +615,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -585,7 +617,11 @@ void HandleSdlEvent(const SDL_Event& e) {
        {
          std::lock_guard<std::recursive_mutex> l(g_mu);
          Window* w = Win(h);
@@ -4016,7 +4253,7 @@ index d72bda4..d28a770 100644
        }
        uint32_t msg = !down ? base + 1 : dbl ? base + 2 : base;
        Post(h, msg, MouseKeys(), MkLparam(x, y));
-@@ -607,7 +641,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -607,7 +643,11 @@ void HandleSdlEvent(const SDL_Event& e) {
  }
  
  // Writes a guest MSG.
@@ -4028,7 +4265,7 @@ index d72bda4..d28a770 100644
    Wr32(va + 0, m.hwnd);
    Wr32(va + 4, m.msg);
    Wr32(va + 8, m.wparam);
-@@ -651,8 +689,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
+@@ -651,8 +691,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
  }
  
  
@@ -4042,7 +4279,7 @@ index d72bda4..d28a770 100644
    static const F f = [] {
      const char* e = Env("FULLSCREEN");
      if (!e || !*e) return Background() ? F::Window : Game().fullscreen;
-@@ -664,16 +707,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+@@ -664,16 +709,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
    return f;
  }
  
@@ -4108,7 +4345,7 @@ index d72bda4..d28a770 100644
  // The screen a window would cover: the display mode in exclusive mode,
  // else the screen the game sees.
  void ScreenFor(const Window& w, int* sw, int* sh) {
-@@ -756,10 +847,27 @@ void UpdateFullscreen(uint32_t hwnd) {
+@@ -756,10 +849,27 @@ void UpdateFullscreen(uint32_t hwnd) {
        std::fprintf(stderr, "user32: window %X fullscreen for a %dx%d screen\n", hwnd, sw, sh);
    } else {
      SDL_SetWindowFullscreen(sdl, false);
@@ -4137,7 +4374,7 @@ index d72bda4..d28a770 100644
  void UpdateFullscreenAll() {
    std::vector<uint32_t> hwnds;
    {
-@@ -858,20 +966,146 @@ void InjectTestFocus() {
+@@ -858,20 +968,146 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -4288,7 +4525,7 @@ index d72bda4..d28a770 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +1116,36 @@ void InjectTestInput() {
+@@ -882,82 +1118,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -4395,7 +4632,7 @@ index d72bda4..d28a770 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1156,11 @@ void InjectTestInput() {
+@@ -968,6 +1158,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -4407,7 +4644,7 @@ index d72bda4..d28a770 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1013,9 +1206,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
+@@ -1013,9 +1208,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
                            SDL_Window** sdl) {
    EnsureSdlVideo();
    Window win;
@@ -4419,12 +4656,214 @@ index d72bda4..d28a770 100644
    win.title = title_utf8;
    win.w = w;
    win.h = h;
-@@ -1086,6 +1280,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1053,9 +1249,20 @@ void DeliverHostEvent(const SDL_Event& e) {
+ 
+ }  // namespace
+ 
++std::atomic<uint64_t> g_last_pump_ns{0};
++
+ void PumpHostEvents() {
+   if (!g_sdl_up || !OnMainThread()) return;
+   InjectTestStall();
++  {
++    // <ID>_PUMP_LOG=1: report stretches in which the window system was not
++    // served (a beachball shows from about 2 s of it).
++    static const bool log = Env("PUMP_LOG") != nullptr;
++    const uint64_t now = SDL_GetTicksNS(), last = g_last_pump_ns.exchange(now);
++    if (log && last && now - last > 250000000)
++      WarnF("pump: %.0f ms since the window system was last served (t=%.2f s)\n",
++            double(now - last) / 1e6, double(now) / 1e9);
++  }
+   SDL_Event e;
+   while (SDL_PollEvent(&e)) {
+     // Automated runs take input only from <ID>_TEST_INPUT: their windows
+@@ -1073,9 +1280,20 @@ void PumpHostEvents() {
+   }
+   InjectTestFocus();
+   InjectTestInput();
++  UpdateGameHostCursor();
+   WatchdogHeartbeat();
+ }
+ 
++// Called every so many imports by the guest thread (x86 core's
++// Process::service): keeps the window system served and the host cursor
++// current while the guest works for seconds without a message call or a
++// present, as it does loading a level.
++void ServiceHost() {
++  if (!g_sdl_up || !OnMainThread()) return;
++  constexpr uint64_t kEvery = 40000000;  // 40 ms
++  if (win32::ServiceDue(SDL_GetTicksNS(), g_last_pump_ns.load(), kEvery)) PumpHostEvents();
++}
++
+ uint32_t DcForWindow(uint32_t hwnd) { return hwnd ? 0x40000000u | hwnd : 0x00D00001u; }
+ 
+ uint32_t WindowForDc(uint32_t hdc) { return hdc & 0x40000000u ? hdc & ~0x40000000u : 0; }
+@@ -1086,6 +1304,182 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
++// ---- the host cursor for a game that draws its own (host_cursor.h) --------------------
++
++void UpdateHostCursor();
++
++namespace {
++
++std::atomic<win32::SurfaceReader> g_surface_reader{nullptr};
++std::atomic<bool> g_host_cursor_active{false};   // it stands in for the game's cursor
++std::atomic<bool> g_host_cursor_visible{false};  // ... and the game wants one shown
++uint64_t g_host_cursor_key = 0;                  // what is set now
++std::map<uint64_t, SDL_Cursor*> g_host_cursors;  // made so far, by image and scale
++
++bool HostCursorWanted() {
++  static const int env = [] {
++    const char* e = Env("HOST_CURSOR");
++    return e && *e ? std::atoi(e) : -1;
++  }();
++  if (env == 0 || (env < 0 && Background())) return false;
++  return Game().host_cursor != nullptr;
++}
++
++// The window whose frame the game's own cursor is drawn into.
++bool GameCursorWindow(uint32_t* hwnd, SDL_Window** sdl) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (auto& [h, w] : g_windows)
++    if (!w.destroyed && w.mode_w && w.sdl) {
++      *hwnd = h;
++      *sdl = w.sdl;
++      return true;
++    }
++  return false;
++}
++
++// The game's pointer is the host pointer only while the game does not steer
++// its own by relative motion (see the mouse motion handler).
++bool PointerIsFree(SDL_Window* sdl) {
++  if (SDL_GetWindowRelativeMouseMode(sdl)) return false;
++  {
++    std::lock_guard<std::recursive_mutex> l(g_mu);
++    if (g_clip.on) return false;
++  }
++  return int64_t(TickCount()) - g_last_recentre_ms.load() > 250;
++}
++
++uint64_t HashCursor(const win32::HostCursorImage& img, int pw, int ph, float density) {
++  uint64_t h = 1469598103934665603ull;
++  const auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
++  for (uint32_t p : img.argb) mix(p);
++  mix(uint64_t(img.w) << 32 | uint32_t(img.h));
++  mix(uint64_t(img.hot_x) << 32 | uint32_t(img.hot_y));
++  mix(uint64_t(pw) << 32 | uint32_t(ph));
++  mix(uint64_t(density * 100));
++  return h;
++}
++
++SDL_Surface* CursorSurface(std::vector<uint32_t>& px, int w, int h) {
++  return SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, px.data(), w * 4);
++}
++
++// Makes the cursor for `img`: its size in points follows how the frame is
++// scaled into the window, with a copy at the display's pixel density for
++// Retina so it is as sharp as the frame.
++SDL_Cursor* MakeHostCursor(uint32_t hwnd, SDL_Window* sdl, const win32::HostCursorImage& img,
++                           int pw, int ph, float density) {
++  static const bool log = Env("HOST_CURSOR_LOG") != nullptr;
++  SDL_SetHint(SDL_HINT_MOUSE_DPI_SCALE_CURSORS, "1");
++  std::vector<uint32_t> base = win32::ScaleCursor(img.argb.data(), img.w, img.h, pw, ph);
++  SDL_Surface* surf = CursorSurface(base, pw, ph);
++  if (!surf) return nullptr;
++  std::vector<uint32_t> alt;
++  if (density > 1.01f) {
++    const int aw = std::max(1, int(std::lround(pw * density)));
++    const int ah = std::max(1, int(std::lround(ph * density)));
++    alt = win32::ScaleCursor(img.argb.data(), img.w, img.h, aw, ah);
++    if (SDL_Surface* a = CursorSurface(alt, aw, ah)) {
++      SDL_AddSurfaceAlternateImage(surf, a);
++      SDL_DestroySurface(a);
++    }
++  }
++  // <ID>_HOST_CURSOR_DUMP=dir: also saves each new cursor (point size) as a BMP.
++  if (const char* dir = Env("HOST_CURSOR_DUMP")) {
++    static int n = 0;
++    char path[512];
++    std::snprintf(path, sizeof path, "%s/hostcursor_%03d.bmp", dir, n++);
++    SDL_SaveBMP(surf, path);
++  }
++  SDL_Cursor* c = SDL_CreateColorCursor(surf, win32::ScaleHot(img.hot_x, img.w, pw),
++                                        win32::ScaleHot(img.hot_y, img.h, ph));
++  SDL_DestroySurface(surf);
++  if (!c)
++    WarnF("host cursor: %s\n", SDL_GetError());
++  else if (log)
++    WarnF("hostcursor: shape %dx%d game px, %dx%d points, hot %d,%d, density %.1f\n", img.w,
++          img.h, pw, ph, win32::ScaleHot(img.hot_x, img.w, pw), win32::ScaleHot(img.hot_y, img.h, ph),
++          double(density));
++  return c;
++}
++
++void ApplyHostCursorImage(uint32_t hwnd, SDL_Window* sdl, const win32::HostCursorImage& img) {
++  const ClientMap cm = MapToClient(hwnd);
++  float density = SDL_GetWindowPixelDensity(sdl);
++  if (!(density > 0)) density = 1;
++  const int pw = win32::CursorPoints(img.w, 1.0f / cm.kx), ph = win32::CursorPoints(img.h, 1.0f / cm.ky);
++  const uint64_t key = HashCursor(img, pw, ph, density);
++  if (key == g_host_cursor_key) return;
++  auto it = g_host_cursors.find(key);
++  if (it == g_host_cursors.end()) {
++    if (g_host_cursors.size() > 96) {  // a game with many frames or a torn read: start over
++      SDL_SetCursor(SDL_GetDefaultCursor());
++      for (auto& [k, c] : g_host_cursors) SDL_DestroyCursor(c);
++      g_host_cursors.clear();
++    }
++    SDL_Cursor* c = MakeHostCursor(hwnd, sdl, img, pw, ph, density);
++    if (!c) return;
++    it = g_host_cursors.emplace(key, c).first;
++  }
++  SDL_SetCursor(it->second);
++  g_host_cursor_key = key;
++}
++
++}  // namespace
++
++bool HostCursorActive() { return g_host_cursor_active.load(); }
++
++void SetSurfaceReader(win32::SurfaceReader fn) { g_surface_reader = fn; }
++
++void UpdateGameHostCursor() {
++  if (!g_sdl_up) return;
++  static uint64_t last = 0;
++  const uint64_t now = SDL_GetTicksNS();
++  if (!win32::ServiceDue(now, last, 8000000)) return;
++  last = now;
++  bool active = false, visible = false;
++  if (HostCursorWanted()) {
++    uint32_t hwnd;
++    SDL_Window* sdl;
++    win32::HostCursorServices sv;
++    sv.read_surface = g_surface_reader.load();
++    win32::HostCursorImage img;
++    if (sv.read_surface && GameCursorWindow(&hwnd, &sdl) && PointerIsFree(sdl) &&
++        Game().host_cursor(sv, &img) && img.w > 0 && img.h > 0 &&
++        img.argb.size() == size_t(img.w) * size_t(img.h)) {
++      active = true;
++      visible = img.visible;
++      if (visible) ApplyHostCursorImage(hwnd, sdl, img);
++    }
++  }
++  const bool was = g_host_cursor_active.exchange(active);
++  g_host_cursor_visible = visible;
++  if (was != active) {
++    if (!active) {
++      SDL_SetCursor(SDL_GetDefaultCursor());
++      g_host_cursor_key = 0;
++    }
++    if (Env("HOST_CURSOR_LOG")) WarnF("hostcursor: %s\n", active ? "on" : "off");
++  }
++  UpdateHostCursor();
++}
++
 +bool HostCursorVisible() {
 +  if (g_cursor_count < 0) return false;
++  if (g_host_cursor_active) return g_host_cursor_visible;
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
 +  for (auto& [h, w] : g_windows)
 +    if (!w.destroyed && w.mode_w) return false;  // DirectDraw/D3D exclusive hides it
@@ -4442,7 +4881,7 @@ index d72bda4..d28a770 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1096,8 +1306,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1096,8 +1490,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
      win->mode_h = h;
      sdl = win->fullscreen ? nullptr : win->sdl;
    }
@@ -4453,7 +4892,7 @@ index d72bda4..d28a770 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1120,11 +1331,26 @@ std::vector<ModeSize> DisplayModeSizes() {
+@@ -1120,11 +1515,26 @@ std::vector<ModeSize> DisplayModeSizes() {
        {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {3440, 1440},
        {3840, 2160}};
    EnsureSdlVideo();
@@ -4485,7 +4924,7 @@ index d72bda4..d28a770 100644
    std::sort(v.begin(), v.end(),
              [](const ModeSize& a, const ModeSize& b) { return a.w != b.w ? a.w < b.w : a.h < b.h; });
    v.erase(std::unique(v.begin(), v.end(),
-@@ -1151,6 +1377,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1561,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -4502,7 +4941,7 @@ index d72bda4..d28a770 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1450,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1634,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -4511,7 +4950,7 @@ index d72bda4..d28a770 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,10 +1489,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1673,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
@@ -4524,7 +4963,7 @@ index d72bda4..d28a770 100644
    }
    uint32_t hwnd = win.hwnd;
    {
-@@ -1326,6 +1563,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1747,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -4532,7 +4971,7 @@ index d72bda4..d28a770 100644
    return 1;
  }
  
-@@ -1461,7 +1699,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
+@@ -1461,7 +1883,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
      // a fullscreen one the screen's.
      sdl = win->mode_w || win->fullscreen ? nullptr : win->sdl;
    }
@@ -4541,7 +4980,7 @@ index d72bda4..d28a770 100644
    if (moved || sized) UpdateFullscreen(hwnd);
    if (sized) Send(hwnd, WM_SIZE, 0, MkLparam(cw, ch));
    if (moved) Send(hwnd, WM_MOVE, 0, MkLparam(x, y));
-@@ -1583,7 +1821,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +2005,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -4550,7 +4989,7 @@ index d72bda4..d28a770 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +1843,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +2027,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -4559,7 +4998,7 @@ index d72bda4..d28a770 100644
    return 1;
  }
  
-@@ -1734,6 +1972,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +2156,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -4572,7 +5011,7 @@ index d72bda4..d28a770 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2377,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2561,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -4586,7 +5025,7 @@ index d72bda4..d28a770 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2538,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2722,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -4611,7 +5050,7 @@ index d72bda4..d28a770 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2563,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2747,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -4927,6 +5366,41 @@ index d72bda4..d28a770 100644
  }  // namespace
  }  // namespace hle
  }  // namespace recomp
+diff --git a/platforms/win32/src/win32/user32_window.h b/platforms/win32/src/win32/user32_window.h
+index d12f8d2..e65d82d 100644
+--- a/platforms/win32/src/win32/user32_window.h
++++ b/platforms/win32/src/win32/user32_window.h
+@@ -8,6 +8,8 @@
+ #include <string>
+ #include <vector>
+ 
++#include "win32/host_cursor.h"
++
+ namespace recomp {
+ 
+ // The SDL window behind a top-level HWND, or nullptr.
+@@ -29,6 +31,21 @@ void EnsureSdlVideo();
+ // called from PeekMessage/GetMessage and long waits.
+ void PumpHostEvents();
+ 
++// Serves the window system and the host cursor if that has not happened
++// for a while. Cheap; the x86 core calls it every so many imports
++// (Process::service), so a guest busy for seconds (loading a level) does
++// not look hung to the OS. Main thread only (others return at once).
++void ServiceHost();
++
++// Refreshes the host cursor of a game that draws its own (GameConfig::
++// host_cursor); rate-limited, called from PumpHostEvents.
++void UpdateGameHostCursor();
++// Whether the host cursor currently stands in for the game's own: its
++// frame blits that paint the cursor are skipped (GameConfig::skip_blit).
++bool HostCursorActive();
++// DirectDraw registers its surface reader for host_cursor hooks.
++void SetSurfaceReader(win32::SurfaceReader fn);
++
+ // Games that link SDL2 themselves (recomp_sdl2): an SDL2 window is an
+ // HWND too, so Win32 and DXGI calls on the HWND the game gets from
+ // SDL_GetWindowWMInfo reach its SDL window. size is the client area in
 diff --git a/platforms/win32/src/win32/winmm_mmio.cpp b/platforms/win32/src/win32/winmm_mmio.cpp
 new file mode 100644
 index 0000000..0e4f179
@@ -5049,10 +5523,10 @@ index 0000000..0e4f179
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/tests/CMakeLists.txt b/platforms/win32/tests/CMakeLists.txt
-index 3680525..325d7d2 100644
+index 3680525..014d144 100644
 --- a/platforms/win32/tests/CMakeLists.txt
 +++ b/platforms/win32/tests/CMakeLists.txt
-@@ -12,3 +12,15 @@ add_test(NAME win32_text COMMAND win32_text_test)
+@@ -12,3 +12,21 @@ add_test(NAME win32_text COMMAND win32_text_test)
  add_executable(pe_test pe_test.cpp)
  target_link_libraries(pe_test PRIVATE recomp_pe)
  add_test(NAME pe COMMAND pe_test)
@@ -5068,6 +5542,12 @@ index 3680525..325d7d2 100644
 +target_include_directories(dblclick_test PRIVATE ../src)
 +target_compile_features(dblclick_test PRIVATE cxx_std_20)
 +add_test(NAME dblclick COMMAND dblclick_test)
++
++# host_cursor_test: scaling and bookkeeping of the host cursor (win32/host_cursor.h).
++add_executable(host_cursor_test host_cursor_test.cpp)
++target_include_directories(host_cursor_test PRIVATE ../src)
++target_compile_features(host_cursor_test PRIVATE cxx_std_20)
++add_test(NAME host_cursor COMMAND host_cursor_test)
 diff --git a/platforms/win32/tests/dblclick_test.cpp b/platforms/win32/tests/dblclick_test.cpp
 new file mode 100644
 index 0000000..52e4c65
@@ -5181,6 +5661,87 @@ index 0000000..3ca611d
 +
 +  if (g_failures) return 1;
 +  std::printf("gdi_metrics_test: ok\n");
++  return 0;
++}
+diff --git a/platforms/win32/tests/host_cursor_test.cpp b/platforms/win32/tests/host_cursor_test.cpp
+new file mode 100644
+index 0000000..f2bf02c
+--- /dev/null
++++ b/platforms/win32/tests/host_cursor_test.cpp
+@@ -0,0 +1,75 @@
++// Tests of win32/host_cursor.h: the pure part of the host cursor (its size in
++// points, image scaling, hot spot, and when a periodic service is due).
++
++#include <cstdio>
++#include <cstdlib>
++#include <vector>
++
++#include "win32/host_cursor.h"
++
++using namespace recomp::win32;
++
++static int g_fail = 0;
++#define CHECK(c)                                                       \
++  do {                                                                 \
++    if (!(c)) {                                                        \
++      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
++      g_fail++;                                                        \
++    }                                                                  \
++  } while (0)
++
++int main() {
++  // Size in points.
++  CHECK(CursorPoints(32, 1.0f) == 32);
++  CHECK(CursorPoints(32, 1.5f) == 48);
++  CHECK(CursorPoints(32, 0.5f) == 16);
++  CHECK(CursorPoints(1, 0.01f) == 1);  // never vanishes
++  CHECK(CursorPoints(0, 2.0f) == 1);
++
++  // Same size: identity. Integer upscale: replication. Transparent stays.
++  const uint32_t a = 0xFF102030, t = 0;
++  std::vector<uint32_t> src = {a, t, t, a};
++  CHECK(ScaleCursor(src.data(), 2, 2, 2, 2) == src);
++  const std::vector<uint32_t> up = ScaleCursor(src.data(), 2, 2, 4, 4);
++  CHECK(up.size() == 16);
++  CHECK(up[0] == a && up[1] == a && up[4] == a && up[5] == a);
++  CHECK(up[2] == t && up[3] == t && up[6] == t && up[7] == t);
++  CHECK(up[10] == a && up[15] == a && up[8] == t);
++
++  // Downscale 2x: an edge pixel keeps its colour (weighted by alpha, not
++  // darkened by the transparent neighbour), with half the alpha.
++  std::vector<uint32_t> edge = {0xFFFF0000, 0x00000000, 0xFFFF0000, 0x00000000};  // 2x2
++  const std::vector<uint32_t> one = ScaleCursor(edge.data(), 2, 2, 1, 1);
++  CHECK(one.size() == 1);
++  CHECK((one[0] >> 24) == 128 || (one[0] >> 24) == 127);
++  CHECK(((one[0] >> 16) & 255) == 255 && ((one[0] >> 8) & 255) == 0 && (one[0] & 255) == 0);
++  // Fully transparent input stays fully transparent (and black).
++  std::vector<uint32_t> none(9, 0x00ABCDEF);
++  CHECK(ScaleCursor(none.data(), 3, 3, 2, 2) == std::vector<uint32_t>(4, 0));
++  // Non-integer scale (32 -> 43, the 800x600 frame in a 1067x800 window).
++  std::vector<uint32_t> full(32 * 32, 0xFF808080);
++  const std::vector<uint32_t> s43 = ScaleCursor(full.data(), 32, 32, 43, 43);
++  bool all = s43.size() == 43 * 43;
++  for (uint32_t p : s43) all = all && p == 0xFF808080;
++  CHECK(all);
++  // Degenerate arguments give an empty image, not a crash.
++  CHECK(ScaleCursor(src.data(), 0, 2, 2, 2) == std::vector<uint32_t>(4, 0));
++  CHECK(ScaleCursor(src.data(), 2, 2, 0, 2).empty());
++
++  // Hot spot.
++  CHECK(ScaleHot(0, 32, 64) == 0);
++  CHECK(ScaleHot(16, 32, 64) == 32);
++  CHECK(ScaleHot(31, 32, 43) == 42);
++  CHECK(ScaleHot(40, 32, 32) == 31);  // clamped inside the image
++  CHECK(ScaleHot(5, 0, 32) == 0);
++
++  // Service timing.
++  CHECK(ServiceDue(1000, 0, 50));          // never ran
++  CHECK(!ServiceDue(1040, 1000, 50));
++  CHECK(ServiceDue(1050, 1000, 50));
++  CHECK(ServiceDue(900, 1000, 50));        // the clock moved back
++
++  if (g_fail) return 1;
++  std::puts("host_cursor_test: ok");
 +  return 0;
 +}
 diff --git a/src/runtime/audio/mixer.cpp b/src/runtime/audio/mixer.cpp
@@ -5695,6 +6256,22 @@ index 0344e09..49f4132 100644
    uint32_t mxcsr;
    Thread* thread;    // runtime-owned per-thread data
  };
+diff --git a/src/x86/hle.cpp b/src/x86/hle.cpp
+index 26eaf92..423faad 100644
+--- a/src/x86/hle.cpp
++++ b/src/x86/hle.cpp
+@@ -185,6 +185,11 @@ void CallThunk(Ctx& c, gaddr thunk) {
+     r = d.fn(c);
+   }
+   if (trace) TraceF("[%04X]   -> %llX\n", CurrentThread()->tid, (unsigned long long)r);
++  // Outside every import again: a safe point for the platform's periodic
++  // upkeep (Process::service). One counter per thread; the time check is
++  // the platform's.
++  static thread_local unsigned t_imports = 0;
++  if (t_hle_depth == 0 && (++t_imports & 255) == 0 && g_proc->service) g_proc->service();
+   if (x64) {
+     c.rax = r;
+     c.rsp += 8;  // the caller pops its own arguments
 diff --git a/src/x86/lifted.h b/src/x86/lifted.h
 index af4eba7..3245c4e 100644
 --- a/src/x86/lifted.h
@@ -5808,6 +6385,23 @@ index 0000000..1a26633
 +}
 +
 +}  // namespace recomp::mmx
+diff --git a/src/x86/runtime.h b/src/x86/runtime.h
+index 0524460..95c3386 100644
+--- a/src/x86/runtime.h
++++ b/src/x86/runtime.h
+@@ -67,6 +67,12 @@ struct Process {
+   // Services the host's window system for the guest (Win32: SDL events to
+   // window messages), after each presented frame (x86/present.h).
+   void (*pump_events)() = nullptr;
++  // Called by a thread running guest code every so many imports it makes
++  // (not from inside another import), on that thread: the platform keeps
++  // its window system served while the guest works for seconds without
++  // presenting or asking for messages, as it does loading a level. It must
++  // decide itself whether it is due and on the right thread.
++  void (*service)() = nullptr;
+ };
+ 
+ extern Process* g_proc;
 diff --git a/src/x86/x87.cpp b/src/x86/x87.cpp
 index 360c805..6032d76 100644
 --- a/src/x86/x87.cpp
