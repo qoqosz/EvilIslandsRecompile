@@ -1,0 +1,13 @@
+# dll	name	conv	nargs	source   (hand-maintained gaps in win32_abi.tsv; each row names its evidence)
+comctl32.dll	#17	stdcall	0	InitCommonControls (ordinal 17 in comctl32 import libraries); the call site pushes nothing and does not clean up
+dsound.dll	#2	stdcall	2	DirectSoundEnumerateA(callback, context), ordinal 2 of dsound.dll; game.exe 0x6b69ca/0x6b6a90 push a callback and a context
+dsound.dll	#11	stdcall	3	DirectSoundCreate8(guid, ppDS8, outer), ordinal 11 of dsound.dll; not imported by the game
+mss32.dll	RIB_find_file_provider	stdcall	3	Miles RIB API (3 string arguments); game.exe 0x6baad8 pushes three string pointers and does not clean up; the export is a jmp stub
+wsock32.dll	#10	stdcall	3	ioctlsocket (Winsock 1.1 ordinal 10)
+wsock32.dll	#52	stdcall	1	gethostbyname (Winsock 1.1 ordinal 52)
+wsock32.dll	#57	stdcall	2	gethostname (Winsock 1.1 ordinal 57)
+wsock32.dll	#115	stdcall	2	WSAStartup (Winsock 1.1 ordinal 115)
+wsock32.dll	#116	stdcall	0	WSACleanup (Winsock 1.1 ordinal 116)
+winspool.drv	OpenPrinterA	stdcall	3	OpenPrinterA(name, phPrinter, defaults) per MSDN; mingw lib-common/winspool.def has no decorations
+winspool.drv	ClosePrinter	stdcall	1	ClosePrinter(hPrinter) per MSDN
+winspool.drv	DocumentPropertiesA	stdcall	6	DocumentPropertiesA(hWnd, hPrinter, name, devmodeOut, devmodeIn, mode) per MSDN

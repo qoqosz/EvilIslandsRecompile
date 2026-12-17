@@ -1,6 +1,19 @@
 # Status
 
 ## Done
+- HLE ABI audit (tools/check_hle_abi.py, in run_checks.sh, no game launch): the
+  built runtime dumps its handler table (`evilislands --dump-hle`: dll, name,
+  stdcall pops or cdecl) and it is compared with tools/data/win32_abi.tsv
+  (mingw-w64 lib32 .def files, mingw-w64 COM headers, decorated PE exports of
+  mss32/binkw32 and the `ret N` of its undecorated ones) plus
+  tools/data/win32_abi_extra.tsv (hand-checked gaps, each row cites its
+  evidence). Fails on any disagreement for an imported function or COM method.
+  Regenerate the data with tools/gen_win32_abi.py (see its docstring);
+  tools/audit_callsites.py gives independent call-site evidence (caller
+  `add esp, N` after the call) from the game binaries. Found and fixed 5:
+  PolyDraw, GetClassLongA, ModifyMenuA, ScrollWindowEx and dsound ordinal #2
+  (DirectSoundEnumerateA, was a DirectSoundCreate with 3 args). SwARc test:
+  hle_abi_win32.
 - Project version 0.0.1 (CMakeLists.txt), shown in the main menu instead of
   "Wersja 1.06", `--version` and the log; self-contained `Evil Islands.app`
   (`--target app`), game folder picker/remembering. See docs/app_bundle.md;

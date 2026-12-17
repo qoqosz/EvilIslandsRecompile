@@ -29,6 +29,7 @@ run "$PY" tools/test_mmx.py
 run python3 tools/test_ei_cursor.py
 run python3 tools/check_hle.py
 run python3 tools/check_unimplemented.py
+run python3 tools/check_hle_abi.py
 run "$PY" tools/eisave/check_formats.py
 if [ "$GAME" = 1 ]; then
   for c in check_exit check_music check_cursor check_gdi_text check_scene_render \

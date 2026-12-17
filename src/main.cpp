@@ -10,6 +10,7 @@
 #include "ei_version.h"
 #include "game_dir.h"
 #include "runtime/log.h"
+#include "x86/hle.h"
 #include "version_patch.h"
 #include "win32/process.h"
 
@@ -50,11 +51,15 @@ int main(int argc, char** argv) {
     std::printf("evilislands %s\n", EI_VERSION);
     return 0;
   }
+  if (argc > 1 && std::string(argv[1]) == "--dump-hle") {  // for tools/check_hle_abi.py
+    recomp::hle::DumpRegistry(stdout);
+    return 0;
+  }
   ei::RedirectLogIfBundled();
   // Finder passes -psn_* in old macOS versions; any other flag is an error.
   const char* arg = argc > 1 && std::strncmp(argv[1], "-psn", 4) != 0 ? argv[1] : nullptr;
   if (arg && arg[0] == '-') {
-    std::fprintf(stderr, "usage: evilislands [--version] [game folder]\n");
+    std::fprintf(stderr, "usage: evilislands [--version] [--dump-hle] [game folder]\n");
     return 2;
   }
   std::string game_dir = ei::ResolveGameDir(arg);

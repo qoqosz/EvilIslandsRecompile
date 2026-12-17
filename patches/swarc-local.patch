@@ -1556,7 +1556,7 @@ index 0000000..4ac2dfa
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/dsound.cpp b/platforms/win32/src/win32/dsound.cpp
-index 7c8dc7c..72a3c2d 100644
+index 7c8dc7c..a6e70e3 100644
 --- a/platforms/win32/src/win32/dsound.cpp
 +++ b/platforms/win32/src/win32/dsound.cpp
 @@ -337,8 +337,7 @@ void WriteFormat(uint32_t va, uint32_t size, const Format& f) {
@@ -1569,21 +1569,32 @@ index 7c8dc7c..72a3c2d 100644
    if (!Arg(c, 1)) return DSERR_INVALIDPARAM;
    Wr32(Arg(c, 1), 0);
    if (Arg(c, 2)) return DSERR_NOAGGREGATION;
-@@ -347,6 +346,12 @@ HLE_NAMED("dsound.dll", "#11", DirectSoundCreate8, 3) {
+@@ -347,6 +346,23 @@ HLE_NAMED("dsound.dll", "#11", DirectSoundCreate8, 3) {
    return DS_OK;
  }
  
 +// (lpcGuidDevice, ppDS8, pUnkOuter)
 +HLE_NAMED("dsound.dll", "#11", DirectSoundCreate8, 3) { return CreateDirectSound(c); }
-+// DirectSoundCreate (ordinal #2) creates the old IDirectSound; its vtable
-+// is the same prefix as IDirectSound8's.
-+HLE_NAMED("dsound.dll", "#2", DirectSoundCreate, 3) { return CreateDirectSound(c); }
++// DirectSoundEnumerateA(callback, context) is ordinal #2 of dsound.dll (the
++// game's only dsound import; its call site pushes the callback and a context,
++// two arguments). One device, the primary driver, with a NULL GUID. Callback:
++// BOOL(GUID*, LPCSTR description, LPCSTR module, LPVOID context).
++HLE_NAMED("dsound.dll", "#2", DirectSoundEnumerateA, 2) {
++  uint32_t cb = Arg(c, 0), ctx = Arg(c, 1);
++  if (!cb) return DSERR_INVALIDPARAM;
++  uint32_t strs = HeapAllocProcess(64, true);
++  PutStr(strs, "Primary Sound Driver");
++  PutStr(strs + 32, "");  // module
++  CallGuest(c, cb, {0, strs, strs + 32, ctx});
++  HeapFreeProcess(strs);
++  return DS_OK;
++}
 +
  HLE_NAMED("dsound.dll", "IDirectSound8::QueryInterface", DS8_QueryInterface, 3) {
    uint32_t riid = Arg(c, 1), out = Arg(c, 2);
    if (com::GuidEq(riid, kIID_IDirectSound8) || com::GuidEq(riid, kIID_IDirectSound)) {
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..843ce14 100644
+index 1a1132e..3c8cb40 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
 @@ -1,14 +1,29 @@
@@ -2380,7 +2391,7 @@ index 1a1132e..843ce14 100644
 +HLE("gdi32.dll", ArcTo, 9) { return 1; }
 +HLE("gdi32.dll", PolylineTo, 3) { return 1; }
 +HLE("gdi32.dll", PolyBezierTo, 3) { return 1; }
-+HLE("gdi32.dll", PolyDraw, 3) { return 1; }
++HLE("gdi32.dll", PolyDraw, 4) { return 1; }
 +HLE("gdi32.dll", PatBlt, 6) { return 1; }
 +HLE("gdi32.dll", TextOutA, 5) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
@@ -4341,7 +4352,7 @@ index 4aa597a..7172a21 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..6abde5b 100644
+index d72bda4..4fd4990 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,9 +26,13 @@
@@ -5280,7 +5291,7 @@ index d72bda4..6abde5b 100644
 +  return 0;
 +}
 +
-+HLE("user32.dll", GetClassLongA, 3) { return 0; }
++HLE("user32.dll", GetClassLongA, 2) { return 0; }
 +
 +HLE("user32.dll", GetClassInfoA, 3) {
 +  std::string key = ResolveClassKey(Arg(c, 1));
@@ -5487,7 +5498,7 @@ index d72bda4..6abde5b 100644
 +  return 1;
 +}
 +HLE("user32.dll", ScrollWindow, 5) { return 1; }
-+HLE("user32.dll", ScrollWindowEx, 9) { return 1; }
++HLE("user32.dll", ScrollWindowEx, 8) { return 1; }
 +
 +HLE("user32.dll", BeginDeferWindowPos, 1) { return 0x90000001u; }
 +HLE("user32.dll", DeferWindowPos, 8) {
@@ -5524,7 +5535,7 @@ index d72bda4..6abde5b 100644
 +HLE("user32.dll", EnableMenuItem, 3) { return 0; }
 +HLE("user32.dll", CheckMenuItem, 3) { return 0; }
 +HLE("user32.dll", SetMenuItemBitmaps, 5) { return 1; }
-+HLE("user32.dll", ModifyMenuA, 6) { return 1; }
++HLE("user32.dll", ModifyMenuA, 5) { return 1; }
 +HLE("user32.dll", GetMenuCheckMarkDimensions, 0) { return 0x000D000D; }
 +HLE("user32.dll", TrackPopupMenu, 7) { return 0; }
 +HLE("user32.dll", DestroyMenu, 1) { return 1; }
@@ -5692,10 +5703,10 @@ index 0000000..0e4f179
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/tests/CMakeLists.txt b/platforms/win32/tests/CMakeLists.txt
-index 3680525..014d144 100644
+index 3680525..2e2d78b 100644
 --- a/platforms/win32/tests/CMakeLists.txt
 +++ b/platforms/win32/tests/CMakeLists.txt
-@@ -12,3 +12,21 @@ add_test(NAME win32_text COMMAND win32_text_test)
+@@ -12,3 +12,32 @@ add_test(NAME win32_text COMMAND win32_text_test)
  add_executable(pe_test pe_test.cpp)
  target_link_libraries(pe_test PRIVATE recomp_pe)
  add_test(NAME pe COMMAND pe_test)
@@ -5717,6 +5728,17 @@ index 3680525..014d144 100644
 +target_include_directories(host_cursor_test PRIVATE ../src)
 +target_compile_features(host_cursor_test PRIVATE cxx_std_20)
 +add_test(NAME host_cursor COMMAND host_cursor_test)
++
++# hle_abi_win32_test: the stack popped by Win32 HLEs that once disagreed with
++# the real function (links the HLE libraries, whose static initialisers
++# register the handlers).
++add_executable(hle_abi_win32_test hle_abi_win32_test.cpp)
++target_include_directories(hle_abi_win32_test PRIVATE ${RECOMP_ROOT}/src)
++target_link_libraries(hle_abi_win32_test PRIVATE recomp_win32)
++if(TARGET recomp_dsound)
++  target_link_libraries(hle_abi_win32_test PRIVATE recomp_dsound)
++endif()
++add_test(NAME hle_abi_win32 COMMAND hle_abi_win32_test)
 diff --git a/platforms/win32/tests/dblclick_test.cpp b/platforms/win32/tests/dblclick_test.cpp
 new file mode 100644
 index 0000000..52e4c65
@@ -5831,6 +5853,82 @@ index 0000000..3ca611d
 +  if (g_failures) return 1;
 +  std::printf("gdi_metrics_test: ok\n");
 +  return 0;
++}
+diff --git a/platforms/win32/tests/hle_abi_win32_test.cpp b/platforms/win32/tests/hle_abi_win32_test.cpp
+new file mode 100644
+index 0000000..51a9aec
+--- /dev/null
++++ b/platforms/win32/tests/hle_abi_win32_test.cpp
+@@ -0,0 +1,70 @@
++// hle_abi_win32_test: the stack each Win32 HLE pops matches the real function
++// (stdcall: its argument count; cdecl: kCdecl). A handler that pops the wrong
++// amount leaves the guest's esp off by that much (the village crash:
++// wvsprintfA registered as cdecl). The full audit against the mingw-w64
++// definitions is tools/check_hle_abi.py in the game repo; this pins the
++// functions that were wrong.
++
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <string>
++
++#include "x86/hle.h"
++
++namespace {
++
++std::map<std::string, std::string> Registered() {
++  std::map<std::string, std::string> m;
++  std::FILE* f = std::tmpfile();
++  recomp::hle::DumpRegistry(f);
++  std::rewind(f);
++  char line[512];
++  while (std::fgets(line, sizeof line, f)) {
++    std::string s(line);
++    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
++    size_t t = s.rfind('\t');
++    m[s.substr(0, t)] = s.substr(t + 1);  // "dll\tname" -> pops
++  }
++  std::fclose(f);
++  return m;
++}
++
++}  // namespace
++
++int main() {
++  const auto reg = Registered();
++  struct {
++    const char* key;
++    const char* pops;
++  } want[] = {
++      {"user32.dll\twvsprintfA", "3"},      // WINAPI, (buf, fmt, va_list)
++      {"user32.dll\twsprintfA", "cdecl"},   // varargs
++      {"user32.dll\tGetClassLongA", "2"},   // (hWnd, nIndex)
++      {"user32.dll\tModifyMenuA", "5"},     // (hMenu, pos, flags, id, item)
++      {"user32.dll\tScrollWindowEx", "8"},  // (hWnd, dx, dy, 3 rects/rgn, flags)
++      {"gdi32.dll\tPolyDraw", "4"},         // (hdc, apt, aj, cpt)
++      {"kernel32.dll\tHeapAlloc", "3"},
++  };
++  int failures = 0;
++  for (const auto& w : want) {
++    auto it = reg.find(w.key);
++    if (it == reg.end()) {
++      std::printf("FAIL: %s is not registered\n", w.key);
++      failures++;
++    } else if (it->second != w.pops) {
++      std::printf("FAIL: %s pops %s, expected %s\n", w.key, it->second.c_str(), w.pops);
++      failures++;
++    }
++  }
++  // dsound.dll's DirectSoundEnumerateA (#2) takes (callback, context); it is
++  // only present where recomp_dsound is linked.
++  auto ds = reg.find("dsound.dll\t#2");
++  if (ds != reg.end() && ds->second != "2") {
++    std::printf("FAIL: dsound.dll!#2 (DirectSoundEnumerateA) pops %s, expected 2\n",
++                ds->second.c_str());
++    failures++;
++  }
++  std::printf("%s\n", failures ? "hle_abi_win32: FAILED" : "hle_abi_win32: ok");
++  return failures ? 1 : 0;
 +}
 diff --git a/platforms/win32/tests/host_cursor_test.cpp b/platforms/win32/tests/host_cursor_test.cpp
 new file mode 100644
@@ -7638,7 +7736,7 @@ index 1ffda28..b3ed706 100644
    const CodeRange* r = CodeAt(va);
    return r && r->table[va - r->lo];
 diff --git a/src/x86/hle.cpp b/src/x86/hle.cpp
-index 26eaf92..88394ef 100644
+index 26eaf92..709e992 100644
 --- a/src/x86/hle.cpp
 +++ b/src/x86/hle.cpp
 @@ -11,6 +11,7 @@
@@ -7692,24 +7790,44 @@ index 26eaf92..88394ef 100644
    if (x64) {
      c.rax = r;
      c.rsp += 8;  // the caller pops its own arguments
-@@ -192,6 +214,7 @@ void CallThunk(Ctx& c, gaddr thunk) {
+@@ -192,6 +214,14 @@ void CallThunk(Ctx& c, gaddr thunk) {
      c.eax = uint32_t(r);
      c.esp += 4 + (d.nargs > 0 ? 4 * uint32_t(d.nargs) : 0);
    }
 +  history.End(c, r);
++}
++
++void DumpRegistry(std::FILE* out) {
++  for (const auto& [key, d] : Registry()) {  // sorted by (dll, name)
++    if (d.nargs < 0) std::fprintf(out, "%s\t%s\tcdecl\n", key.first.c_str(), key.second.c_str());
++    else std::fprintf(out, "%s\t%s\t%d\n", key.first.c_str(), key.second.c_str(), d.nargs);
++  }
  }
  
  gaddr ThunkFor(const std::string& dll, const std::string& name) {
 diff --git a/src/x86/hle.h b/src/x86/hle.h
-index d5ddb3b..e888a4e 100644
+index d5ddb3b..04cfd68 100644
 --- a/src/x86/hle.h
 +++ b/src/x86/hle.h
-@@ -140,6 +140,9 @@ bool HasHandler(const std::string& lib, const std::string& name);
+@@ -19,6 +19,7 @@
+ // x64 code; calling another is fatal and names it.
+ 
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ #include <initializer_list>
+ #include <string>
+@@ -140,6 +141,14 @@ bool HasHandler(const std::string& lib, const std::string& name);
  // unimplemented one is fatal and names it). Used for COM vtables.
  gaddr ThunkFor(const std::string& lib, const std::string& name);
  
 +// "dll!name" of the import a thunk address stands for (crash reports).
 +bool ThunkName(gaddr thunk, std::string* out);
++
++// Writes every registered handler as a TSV line "dll<TAB>name<TAB>pops" to
++// `out`: pops is the stdcall argument count the framework pops on return
++// (0 for none) or "cdecl" for kCdecl. For ABI audits against ground truth.
++void DumpRegistry(std::FILE* out);
 +
  // Called by Dispatch for any address in the thunk region.
  void CallThunk(Ctx& c, gaddr thunk);
