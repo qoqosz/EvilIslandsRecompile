@@ -152,8 +152,14 @@
 - `tools/run_checks.sh [--build-rel] [--no-game]` runs all regression
   checks (instant: `test_mmx.py`, `check_hle.py`, `eisave/check_formats.py`;
   game: `check_exit`, `check_music`, `check_cursor`, `check_gdi_text`,
-  `check_scene_render`, `check_hero_move`, `check_spells_save`). The build
-  dir is selected with `EI_BUILD_DIR` (default `build`).
+  `check_scene_render`, `check_hero_move`, `check_spells_save`,
+  `check_camera_volume`). The build dir is selected with `EI_BUILD_DIR`
+  (default `build`).
+- Scripted input check `check_camera_volume.py`: wheel zoom, right-button drag
+  camera rotation (relative `move` while right held), Options Dźwięk music
+  slider drag. `TEST_INPUT wheel up|down` added for this.
+- Tutorial combat/loot scripted-drive notes in HANDOVER (pause+hover sword,
+  loot cursor hand, quick save saveq after first wolf cub).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
