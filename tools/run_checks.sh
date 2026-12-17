@@ -1,11 +1,12 @@
 #!/bin/bash
 # Run the regression checks.
 #   tools/run_checks.sh [--build-rel] [--no-game]
-# --build-rel runs the game against build-rel/ instead of build/ (EI_BUILD_DIR).
+# --build-rel runs the game against build-rel/ instead of build/; EI_BUILD_DIR=<dir>
+# picks any other build dir.
 # --no-game skips the slower checks that launch the game.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="build"
+BUILD="${EI_BUILD_DIR:-build}"
 GAME=1
 for a in "$@"; do
   case "$a" in
@@ -31,8 +32,12 @@ run "$PY" tools/eisave/check_formats.py
 if [ "$GAME" = 1 ]; then
   for c in check_exit check_music check_cursor check_gdi_text check_scene_render \
            check_hero_move check_spells_save check_camera_volume \
-           check_text_descenders check_keymap check_village; do
+           check_text_descenders check_keymap check_village check_version; do
     run "$PY" "tools/$c.py"
   done
+fi
+# The app bundle is checked when it has been built (--target app).
+if [ "$GAME" = 1 ] && [ -d "$BUILD/Evil Islands.app" ]; then
+  run "$PY" tools/check_app_bundle.py
 fi
 exit $fail

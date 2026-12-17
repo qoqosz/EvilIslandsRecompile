@@ -1,6 +1,10 @@
 # Status
 
 ## Done
+- Project version 0.0.1 (CMakeLists.txt), shown in the main menu instead of
+  "Wersja 1.06", `--version` and the log; self-contained `Evil Islands.app`
+  (`--target app`), game folder picker/remembering. See docs/app_bundle.md;
+  checks: tools/check_version.py, tools/check_app_bundle.py.
 - Game build matches SHA-256 8ed3f9a5... (game.exe, 3,825,725 bytes).
 - SwARc cloned at SwARc/ (commit 9170ecc, shallow, gitignored); local
   compatibility changes captured in `patches/swarc-local.patch`.

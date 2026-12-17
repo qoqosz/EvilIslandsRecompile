@@ -2,10 +2,14 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <utility>
 
+#include "ei_version.h"
+#include "game_dir.h"
 #include "runtime/log.h"
+#include "version_patch.h"
 #include "win32/process.h"
 
 namespace {
@@ -18,12 +22,7 @@ void MakeDirs(const std::string& path) {
 // The game's RNG seed scans C:\ for files at least 2 KB and divides by the
 // count, so a fresh data dir needs standard dirs and at least two such files.
 void ProvisionWindowsDrive() {
-  const char* xdg = std::getenv("XDG_DATA_HOME");
-  const char* home = std::getenv("HOME");
-  std::string root = xdg && *xdg ? std::string(xdg)
-                                 : std::string(home ? home : "/tmp") +
-                                       "/Library/Application Support";
-  std::string drive = root + "/evilislands/drive_c";
+  std::string drive = ei::DataDir() + "/drive_c";
   for (const char* d : {"Windows", "Program Files", "Program Files (x86)", "Users",
                         "ProgramData"})
     MakeDirs(drive + "/" + d);
@@ -46,8 +45,19 @@ void ProvisionWindowsDrive() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string game_dir = EI_GAME_DIR;
-  if (argc > 1) game_dir = argv[1];
+  if (argc > 1 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v")) {
+    std::printf("evilislands %s\n", EI_VERSION);
+    return 0;
+  }
+  ei::RedirectLogIfBundled();
+  // Finder passes -psn_* in old macOS versions; any other flag is an error.
+  const char* arg = argc > 1 && std::strncmp(argv[1], "-psn", 4) != 0 ? argv[1] : nullptr;
+  if (arg && arg[0] == '-') {
+    std::fprintf(stderr, "usage: evilislands [--version] [game folder]\n");
+    return 2;
+  }
+  std::string game_dir = ei::ResolveGameDir(arg);
+  if (game_dir.empty()) return 1;
 
   recomp::win32::GameConfig game;
   game.id = "evilislands";
@@ -99,6 +109,12 @@ int main(int argc, char** argv) {
   game.lifted_dlls.push_back({"3dfpfpu.dll", 0x11000000});
 
   ProvisionWindowsDrive();
-  std::printf("starting Evil Islands from %s\n", game_dir.c_str());
+  std::string err;
+  if (!ei::PatchMenuVersion(game_dir, &err)) {
+    std::fprintf(stderr, "version patch failed: %s\n", err.c_str());
+    return 3;
+  }
+  std::printf("starting Evil Islands %s from %s\n", EI_VERSION, game_dir.c_str());
+  std::fflush(stdout);
   return recomp::RunProcess(game, game_dir + "/game.exe", game_dir);
 }

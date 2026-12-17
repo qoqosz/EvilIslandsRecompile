@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(EvilIslands LANGUAGES C CXX)
+project(EvilIslands VERSION 0.0.1 LANGUAGES C CXX)  # the one place the project version lives
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +26,35 @@ target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
 set(EI_TL_SOURCES src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
 set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOMP_X87_FP_FLAGS}")
 
-add_executable(evilislands src/main.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
-target_include_directories(evilislands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# The version reaches code through a generated header (build dir only).
+configure_file(src/ei_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/ei_gen/ei_version.h" @ONLY)
+
+add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
+target_include_directories(evilislands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/ei_gen")
 target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original")
 target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink recomp_dsound recomp_d3d7 recomp_dinput recomp_dmusic)
+
+# `cmake --build <dir> --target app` builds "Evil Islands.app" in the build
+# dir: self-contained (dylibs in Contents/Frameworks), ad-hoc signed, the
+# icon taken from the user's own game.exe (see docs/app_bundle.md).
+if(APPLE)
+  set(EI_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/original/game.exe" CACHE FILEPATH
+      "game.exe the bundle's icon is extracted from (optional)")
+  if(CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(EI_MIN_MACOS "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  else()
+    execute_process(COMMAND sw_vers -productVersion OUTPUT_VARIABLE EI_HOST_MACOS
+                    OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REGEX MATCH "^[0-9]+(\\.[0-9]+)?" EI_MIN_MACOS "${EI_HOST_MACOS}")
+  endif()
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_custom_target(app
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/make_app_bundle.py"
+            --exe "$<TARGET_FILE:evilislands>" --out "${CMAKE_BINARY_DIR}/Evil Islands.app"
+            --version "${PROJECT_VERSION}" --min-macos "${EI_MIN_MACOS}"
+            --icon-source "${EI_ICON_SOURCE}"
+            --extract-icon "${CMAKE_CURRENT_SOURCE_DIR}/cmake/extract_icon.py"
+    DEPENDS evilislands
+    COMMENT "Building Evil Islands.app"
+    VERBATIM)
+endif()

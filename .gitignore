@@ -9,3 +9,4 @@ build-rel/
 .DS_Store
 SwARc/
 __pycache__/
+build-*/
