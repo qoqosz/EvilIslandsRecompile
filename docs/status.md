@@ -91,7 +91,21 @@
 - Dev aids: `<ID>_TEST_INPUT_FOLLOW=1` keeps reading the TEST_INPUT file
   (lines "+d cmd" are relative to when read), `shot <name>` saves the next
   frame, key names accept `_` for spaces (`Left_Ctrl`).
-  `tools/ei_drive.sh start|cmd|shot|stop` drives the game interactively.
+  `tools/ei_drive.sh start|cmd|shot|stop` drives the game interactively
+  and logs each command with its run time in `replay.txt`.
+- Tutorial continued: second wolf cub, trophies, quick save tutorial
+  pages, magic pages 2-4/4. Checked in-game: spell hotkeys (1 picks the
+  quick spell, Alt+1 casts it on the hero), Tab quest screen with zone map,
+  M minimap toggle, Esc menu, Save (typed name, screenshot preview) and
+  Load of a named save, Options pages (tooltips, key names from
+  GetKeyNameText), F5/F8 quick save/load (F8 restores HP and position).
+  The game reads keys from WM_KEYDOWN/WM_SYSKEYDOWN in its message loop
+  (0x457970 -> 0x5F78C0, scan code from lParam bits 16-24), keeps its own
+  Alt/Ctrl/Shift flags, and maps scan codes to actions through the
+  keyboard.ini table at 0x79BF70 (in-game handler 0x63A560).
+- TEST_INPUT accepts `Left_Alt`/`Right_Alt` (SDL names them Option keys on
+  macOS). Test: `tools/check_spells_save.py` (1+click and Alt+1 lower the
+  mana bar, F5 writes saves/saveq).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
@@ -102,14 +116,15 @@
 - GDI text/fills into memory-backed surface HDCs work and current menu/options/
   difficulty/tutorial UI renders fully; GDI bitmaps/icons, clipping regions,
   coordinate transforms and many 2D primitives remain stubs for screens that
-  may use them. In-game screens beyond the tutorial start and save/load still
-  need visual checks against the original.
+  may use them. Inventory, character and trade screens still need visual
+  checks against the original.
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
 
 ## Next step
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
-- Continue the tutorial past the healing pages (magic 2-4/4) with
-  `tools/ei_drive.sh`: reach "people" (the quest), world interaction,
-  inventory/map panels; turn the walkthrough into `tools/check_tutorial.py`; check the next unimplemented imports (advapi32/comctl32/shell32/
-  gdi32 etc.), verify save/load, and fix the Miles sample-handle-0 warning.
+- Continue the tutorial with `tools/ei_drive.sh` toward its people
+  (quest "Odnalezienie ludzi"): world interaction (NPC talk, items,
+  chests), inventory and character screens; turn the walkthrough into
+  `tools/check_tutorial.py` from `replay.txt`; fix the Miles
+  sample-handle-0 warning.

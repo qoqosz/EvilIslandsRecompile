@@ -12,7 +12,9 @@
 #
 # Pointer coordinates are window points: on a Retina host the 800x600 game
 # is 400x300 points, so guest pixel (x, y) is pointer (x/2, y/2).
-# State lives in $EI_DRIVE_DIR (default: $TMPDIR/ei_drive).
+# State lives in $EI_DRIVE_DIR (default: $TMPDIR/ei_drive). Every command
+# is also logged with its absolute time to $EI_DRIVE_DIR/replay.txt, so a
+# session can be replayed later as a plain TEST_INPUT script.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 D="${EI_DRIVE_DIR:-${TMPDIR:-/tmp}/ei_drive}"
@@ -29,11 +31,20 @@ start)
   EVILISLANDS_BACKGROUND=1 EVILISLANDS_TEST_INPUT="$IN" EVILISLANDS_TEST_INPUT_FOLLOW=1 \
     EVILISLANDS_SHOT_DIR="$D/shots" nohup ./evilislands ../original > "$D/log.txt" 2>&1 &
   echo $! > "$PIDF"
+  python3 -c 'import time; print(time.time())' > "$D/t0"
+  if [ -n "${2:-}" ]; then grep -v '^\s*#' "$2" > "$D/replay.txt"; else : > "$D/replay.txt"; fi
   echo "started pid $(cat "$PIDF"), log $D/log.txt"
   ;;
 cmd)
   shift
-  for c in "$@"; do echo "$c" >> "$IN"; done
+  now=$(python3 -c "import time; print(round(time.time() - float(open('$D/t0').read()), 2))")
+  for c in "$@"; do
+    echo "$c" >> "$IN"
+    case "$c" in
+      +*) python3 -c "import sys; d, rest = sys.argv[1][1:].split(' ', 1); print(f'{float(d) + $now:.2f} {rest}')" "$c" >> "$D/replay.txt";;
+      *) echo "$c" >> "$D/replay.txt";;
+    esac
+  done
   ;;
 shot)
   name="$2"

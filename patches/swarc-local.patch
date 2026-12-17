@@ -2729,7 +2729,7 @@ index 4aa597a..d23f536 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..4698f17 100644
+index d72bda4..c6a7c46 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,6 +26,7 @@
@@ -2758,7 +2758,7 @@ index d72bda4..4698f17 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -858,20 +868,120 @@ void InjectTestFocus() {
+@@ -858,20 +868,124 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -2846,6 +2846,10 @@ index d72bda4..4698f17 100644
 +    std::string name = a;  // '_' stands for a space ("Left_Ctrl")
 +    std::replace(name.begin(), name.end(), '_', ' ');
 +    SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
++    // SDL names the Alt keys "Left Option"/"Right Option" on Apple hosts:
++    // accept the PC names so scripts work on every host.
++    if (sc == SDL_SCANCODE_UNKNOWN && (name == "Left Alt" || name == "Alt")) sc = SDL_SCANCODE_LALT;
++    if (sc == SDL_SCANCODE_UNKNOWN && name == "Right Alt") sc = SDL_SCANCODE_RALT;
 +    if (sc == SDL_SCANCODE_UNKNOWN) {
 +      WarnF("TEST_INPUT: unknown key %s\n", a);
 +      return;
@@ -2883,7 +2887,7 @@ index d72bda4..4698f17 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +992,36 @@ void InjectTestInput() {
+@@ -882,82 +996,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -2990,7 +2994,7 @@ index d72bda4..4698f17 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1032,11 @@ void InjectTestInput() {
+@@ -968,6 +1036,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -3002,7 +3006,7 @@ index d72bda4..4698f17 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1086,6 +1155,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1159,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -3025,7 +3029,7 @@ index d72bda4..4698f17 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1183,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1187,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -3033,7 +3037,7 @@ index d72bda4..4698f17 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1237,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1241,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -3050,7 +3054,7 @@ index d72bda4..4698f17 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1310,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1314,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -3059,7 +3063,7 @@ index d72bda4..4698f17 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1326,6 +1422,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1426,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -3067,7 +3071,7 @@ index d72bda4..4698f17 100644
    return 1;
  }
  
-@@ -1583,7 +1680,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1684,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -3076,7 +3080,7 @@ index d72bda4..4698f17 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -2133,12 +2230,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2234,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -3090,7 +3094,7 @@ index d72bda4..4698f17 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2391,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2395,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -3115,7 +3119,7 @@ index d72bda4..4698f17 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2416,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2420,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
