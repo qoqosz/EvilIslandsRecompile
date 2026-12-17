@@ -1,3 +1,41 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 2a8be39..5959917 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -393,6 +393,18 @@ against the hardware):
+ - FLD/FST m32/m64 of zero and normal values (FST rounding with RC, the
+   result staying normal), and FCOM of zero and normal values (an integer
+   compare of exponent and significand), inline;
++- FIST/FISTP m16/m32/m64 of zero and of normal values below 2^63
++  (`run::StoreIntCore`, x87.h, taken first by the model's StoreIntValue,
++  and inline in lifted runs as `run::StoreI16Fast`/`32`/`64`): with k the unbiased exponent the
++  integer part is sig >> (63 - k) and the dropped bits, the fraction with
++  its first bit worth one half, decide the rounding with RC exactly as
++  for FST; a fraction for k < -1 is nonzero and below one half, so any
++  such stand-in decides the same. PE when the fraction is nonzero, C1
++  when the magnitude was rounded up; results outside the width go to the
++  exact path (indefinite with IE), as do specials, denormals and
++  unsupported encodings. This replaces two SoftFloat conversions and
++  their thread-local state per store, which were the model's largest
++  cost in games that convert many floats to integers;
+ - fsin/fcos/fsincos: series in 128-bit fixed point, used only when the
+   result is further than 2^-100 from any rounding boundary.
+ 
+@@ -458,8 +470,12 @@ doubles (x87.h, "host doubles"; lifter: EmitX87Double):
+ - At the end the doubles are converted back and the normal write-back
+   stores them.
+ - Stores of a double do not exit: an m32 store outside float's normal
+-  range uses the exact store. FIST and the 64-bit constants (fldpi...)
+-  go through the exact model; FLD1 and FLDZ are 1.0 and 0.0.
++  range uses the exact store. FIST is `run::StoreI16D`/`32D`/`64D`:
++  roundeven(x) is x rounded to an integer at RC=nearest (ties to even,
++  independent of the host rounding mode) and exact, so PE is r != x and
++  C1 |r| > |x|; a result outside the width (checked as lo <= r < -lo,
++  both powers of two) takes the exact store. The 64-bit constants
++  (fldpi...) go through the exact model; FLD1 and FLDZ are 1.0 and 0.0.
+ 
+ Range. Every value a double holds is zero, or has a magnitude in
+ [2^-511, 2^512). Such a value has at most 53 significand bits and is a
 diff --git a/cmake/host.cmake b/cmake/host.cmake
 index e30b55d..4e3ad30 100644
 --- a/cmake/host.cmake
@@ -4878,6 +4916,179 @@ index 0000000..1a26633
 +}
 +
 +}  // namespace recomp::mmx
+diff --git a/src/x86/x87.cpp b/src/x86/x87.cpp
+index 360c805..6032d76 100644
+--- a/src/x86/x87.cpp
++++ b/src/x86/x87.cpp
+@@ -117,12 +117,7 @@ Norm Normalize(F80 v) {
+   return {e - 0x3FFF, sig};
+ }
+ 
+-F80 FromInt(int64_t v) {
+-  if (v == 0) return Zero(false);
+-  uint64_t m = v < 0 ? 0 - static_cast<uint64_t>(v) : static_cast<uint64_t>(v);
+-  int lz = std::countl_zero(m);
+-  return Make(v < 0, 0x3FFF + 63 - lz, m << lz);
+-}
++F80 FromInt(int64_t v) { return run::ToF80(run::FromInt(v)); }
+ 
+ // Exact m32/m64 -> extended conversions. SNaNs stay signalling so the NaN
+ // rules can tell them from QNaNs; denormal sources are normalised and
+@@ -1030,8 +1025,15 @@ struct Stored {
+ 
+ // --- integer stores --------------------------------------------------
+ 
+-// FIST: `lo` is also the integer indefinite.
++// FIST: `lo` is also the integer indefinite. Zero and normal values below
++// 2^63 whose result fits go through run::StoreIntCore (x87.h, shared with
++// lifted runs) in integers; the rest through SoftFloat.
+ Stored StoreIntValue(uint32_t cw, F80 v, int64_t lo, int64_t hi) {
++  if (!g_softfloat_only) {
++    run::SV sv;
++    if (run::StoreIntCore(cw, run::ToV(v), lo, hi, &sv))
++      return {sv.bits, uint16_t(run::Flags(sv)), run::Up(sv)};
++  }
+   const uint64_t indefinite = uint64_t(lo);
+   if (IsUnsupported(v) || ExpOf(v) == 0x7FFF) return {indefinite, kIE, false};
+   int rc = RcOf(cw);
+@@ -2589,7 +2591,6 @@ RV LoadF64(uint64_t bits) {
+   F80 v = ::recomp::x87::FromF64(bits, &den);
+   return Loaded(v, den);
+ }
+-V FromInt(int64_t v) { return ToV(::recomp::x87::FromInt(v)); }
+ V ConstValue(uint32_t cw, Const k) { return ToV(ConstOf(cw, k)); }
+ 
+ SV StoreF32(uint32_t cw, V v) { return Pack(StoreFloat(cw, ToF80(v), true)); }
+diff --git a/src/x86/x87.h b/src/x86/x87.h
+index facea14..10a82b6 100644
+--- a/src/x86/x87.h
++++ b/src/x86/x87.h
+@@ -187,6 +187,14 @@ struct V {
+ };
+ inline V ToV(F80 f) { return {f.sig, f.se}; }
+ inline F80 ToF80(V v) { return {v.sig, static_cast<uint16_t>(v.se)}; }
++// FILD (exact): the magnitude normalised, its leading one the integer
++// bit. Inline for lifted runs; the model's FromInt is this.
++[[gnu::always_inline]] inline V FromInt(int64_t v) {
++  if (v == 0) return {0, 0};
++  const uint64_t m = v < 0 ? 0 - uint64_t(v) : uint64_t(v);
++  const int lz = std::countl_zero(m);
++  return {m << lz, uint32_t((v < 0 ? 0x8000 : 0) | (0x3FFF + 63 - lz))};
++}
+ 
+ // A register result: value, exception flags and C1 (rounded up), packed
+ // so it comes back in two registers.
+@@ -217,7 +225,6 @@ RV Sqrt(uint32_t cw, V v);
+ // FLD m32/m64: the value pushed (SNaN quieted) and IE/DE.
+ RV LoadF32(uint32_t bits);
+ RV LoadF64(uint64_t bits);
+-V FromInt(int64_t v);                // FILD (exact)
+ V ConstValue(uint32_t cw, Const k);    // FLD1/FLDZ/FLDPI/...
+ 
+ SV StoreF32(uint32_t cw, V v);
+@@ -576,6 +583,68 @@ template <bool kWide = false>
+   return StoreF64(cw, v);
+ }
+ 
++// FIST m16/m32/m64 of a zero or of a normal value below 2^63 in
++// magnitude, in integers (exact: no rounding happens but the one below).
++// With k the unbiased exponent, the magnitude's integer part is
++// sig >> (63 - k) (0 when k < 0) and the dropped fraction, scaled to
++// 64 bits with its first bit worth one half, is `rest`; for k < -1 the
++// fraction is nonzero and below one half, which any rest in (0, 2^63)
++// stands for. RC rounds the magnitude as in StoreCore (nearest: above
++// half, or a tie to an odd integer part; down: negative and inexact; up:
++// positive and inexact). PE when rest != 0; C1 when the magnitude was
++// rounded up. An integer zero has no sign (-0.3 chopped stores 0). False
++// leaves the value to the exact path: specials, denormals, unsupported
++// encodings, magnitudes from 2^63, and results outside [lo, hi] (the
++// integer indefinite with IE). Shared with the model (x87.cpp,
++// StoreIntValue).
++[[gnu::always_inline]] inline bool StoreIntCore(uint32_t cw, V v, int64_t lo, int64_t hi,
++                                                SV* out) {
++  const uint32_t e = v.se & 0x7FFFu;
++  if (e == 0 && v.sig == 0) {
++    *out = {0, 0};
++    return true;
++  }
++  if (!(v.sig >> 63) || e - 1 >= 0x7FFEu) return false;
++  const int k = int(e) - 0x3FFF;
++  if (k > 62) return false;
++  const bool neg = (v.se >> 15) & 1;
++  uint64_t mag = 0, rest;
++  if (k >= 0) {
++    mag = v.sig >> (63 - k);
++    rest = v.sig << (k + 1);
++  } else {
++    rest = k == -1 ? v.sig : 1;
++  }
++  const int rc = int(cw >> 10) & 3;
++  const bool inc = rc == 0 ? rest > (1ull << 63) || (rest == (1ull << 63) && (Mutated(18) || (mag & 1)))
++                 : rc == 1 ? neg && rest
++                 : rc == 2 ? !neg && rest
++                           : false;
++  mag += inc;
++  const uint64_t limit = neg ? 0 - uint64_t(lo) : uint64_t(hi);
++  if (mag > limit + (Mutated(19) ? 1 : 0)) return false;
++  *out = {neg ? 0 - mag : mag,
++          (rest ? 0x20u : 0u) | uint64_t(rest && inc && !(Mutated(20) && k < 0)) << 16};
++  return true;
++}
++// FIST/FISTP in lifted runs: the core inline, the out-of-line store
++// (SoftFloat) for the rest.
++[[gnu::always_inline]] inline SV StoreI16Fast(uint32_t cw, V v) {
++  SV r;
++  if (StoreIntCore(cw, v, INT16_MIN, INT16_MAX, &r)) return r;
++  return StoreI16(cw, v);
++}
++[[gnu::always_inline]] inline SV StoreI32Fast(uint32_t cw, V v) {
++  SV r;
++  if (StoreIntCore(cw, v, INT32_MIN, INT32_MAX, &r)) return r;
++  return StoreI32(cw, v);
++}
++[[gnu::always_inline]] inline SV StoreI64Fast(uint32_t cw, V v) {
++  SV r;
++  if (StoreIntCore(cw, v, INT64_MIN, INT64_MAX, &r)) return r;
++  return StoreI64(cw, v);
++}
++
+ // FCOM/FUCOM of two zero or normal values: C3/C2/C0 alone (no flags can
+ // arise: no NaN, denormal or unsupported operand).
+ [[gnu::always_inline]] inline bool Ordinary(V v) {
+@@ -755,6 +824,33 @@ template <bool kWide = false>
+   }
+   return StoreF32Fast(cw, FromD(x));
+ }
++// FIST m16/m32/m64 of a double in range (RC=nearest, as DoubleMode
++// requires). roundeven is the integer nearest x, ties to even, whatever
++// the host rounding mode: exactly the x87's rounding of x at RC=nearest.
++// It is exact (any double of magnitude 2^52 or more is an integer), so
++// PE is r != x and C1 (rounded up in magnitude) |r| > |x|; -0.5..-0 give
++// -0.0, stored as 0. A result outside [lo, hi] takes the exact store
++// (indefinite, IE): checked on the double as lo <= r < -lo (both powers
++// of two, exact; INT64_MAX itself is not a double).
++template <int64_t kLo>
++[[gnu::always_inline]] inline SV StoreIntD(uint32_t cw, double x, SV (*exact)(uint32_t, V)) {
++  const double r = Mutated(21) ? __builtin_round(x) : __builtin_roundeven(x);
++  constexpr double lo = double(kLo), end = -double(kLo);  // -2^(n-1), 2^(n-1)
++  if (r >= lo && r < end) {
++    const double m = std::fabs(x);
++    return {uint64_t(int64_t(r)), (r != x ? 0x20u : 0u) | uint64_t(std::fabs(r) > m) << 16};
++  }
++  return exact(cw, FromD(x));
++}
++[[gnu::always_inline]] inline SV StoreI16D(uint32_t cw, double x) {
++  return StoreIntD<INT16_MIN>(cw, x, StoreI16);
++}
++[[gnu::always_inline]] inline SV StoreI32D(uint32_t cw, double x) {
++  return StoreIntD<INT32_MIN>(cw, x, StoreI32);
++}
++[[gnu::always_inline]] inline SV StoreI64D(uint32_t cw, double x) {
++  return StoreIntD<INT64_MIN>(cw, x, StoreI64);
++}
+ // FST m64 of a double in range: exact, no flags.
+ [[gnu::always_inline]] inline uint64_t StoreF64D(double x) { return std::bit_cast<uint64_t>(x); }
+ 
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
 index 6b469a2..e923b44 100644
 --- a/tests/CMakeLists.txt
@@ -5126,8 +5337,230 @@ index 0000000..0d9155c
 +  SDL_Quit();
 +  return fails ? 1 : 0;
 +}
+diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
+index b670495..d2e4259 100644
+--- a/tests/x86/CMakeLists.txt
++++ b/tests/x86/CMakeLists.txt
+@@ -21,7 +21,7 @@ set_tests_properties(x87_fast PROPERTIES TIMEOUT 300)
+ # The same built with each planted bug of the fast paths
+ # (RECOMP_X86_MUTATION, x86/x87.h), which it must catch (it exits 0 only
+ # then); each builds its own x87.cpp.
+-foreach(_m RANGE 1 17)
++foreach(_m RANGE 1 21)
+   add_executable(x87_fast_mutation_${_m} x87_fast_test.cpp "${RECOMP_ROOT}/src/x86/x87.cpp")
+   target_include_directories(x87_fast_mutation_${_m} PRIVATE "${RECOMP_ROOT}/src")
+   target_compile_features(x87_fast_mutation_${_m} PRIVATE cxx_std_20)
+diff --git a/tests/x86/x87_fast_test.cpp b/tests/x86/x87_fast_test.cpp
+index f0e2cd8..8d08356 100644
+--- a/tests/x86/x87_fast_test.cpp
++++ b/tests/x86/x87_fast_test.cpp
+@@ -1,8 +1,8 @@
+ // Checks the x87 model's integer fast paths (add/sub/mul/div of normal
+-// operands, fst m32/m64, fsin/fcos/fsincos) against the SoftFloat paths
++// operands, fst m32/m64, fist m16/m32/m64, fsin/fcos/fsincos) against the SoftFloat paths
+ // they bypass (x87::g_softfloat_only), then the inline forms lifted runs
+ // call (x87::run::*Fast: arithmetic with register, m32 and m64 operands,
+-// m32/m64 loads and stores, compares) against the out-of-line run
++// m32/m64 loads and stores, compares, fist m16/m32/m64) against the out-of-line run
+ // functions on the SoftFloat path, and last the host-double forms
+ // (x87::run::*D, control word 0x027F) the same way.
+ // Portable, so it also runs on arm64. Every case runs one
+@@ -46,18 +46,18 @@ uint64_t Rand() { return g_rng(); }
+ // The fast paths whose precondition is counted: taken (the fast path
+ // answers) or passed over (the exact path does).
+ enum Path {
+-  kModelArith, kModel24, kModelWide24, kModelWide53, kModelStore,
++  kModelArith, kModel24, kModelWide24, kModelWide53, kModelStore, kModelStoreInt,
+   kArith, kArithF32, kArithF64, kLoadF32, kLoadF64, kStoreF32, kStoreF64, kCompare,
+   kCompareF32, kCompareF64,
+   kArithD, kSqrtD, kOperandF32, kOperandF64, kCompareOperandF64, kOperandI64, kToD,
+-  kStoreF32D, kPaths
++  kStoreF32D, kStoreInt, kStoreIntD, kPaths
+ };
+ const char* const kPathNames[kPaths] = {
+     "model arith (integer cores)", "model Fast24", "model FastWide<24>", "model FastWide<53>",
+-    "model store (StoreCore)", "ArithFast", "ArithF32Fast", "ArithF64Fast", "LoadF32Fast",
++    "model store (StoreCore)", "model fist (StoreIntCore)", "ArithFast", "ArithF32Fast", "ArithF64Fast", "LoadF32Fast",
+     "LoadF64Fast", "StoreF32Fast", "StoreF64Fast", "CompareFast", "CompareF32Fast",
+     "CompareF64Fast", "ArithD", "SqrtD", "OperandF32", "OperandF64", "CompareOperandF64",
+-    "OperandI64", "ToD", "StoreF32D"};
++    "OperandI64", "ToD", "StoreF32D", "run fist (StoreIntCore)", "StoreI32D"};
+ long g_taken[kPaths], g_passed[kPaths];
+ void Count(Path p, bool fast) { ++(fast ? g_taken : g_passed)[p]; }
+ 
+@@ -119,6 +119,44 @@ F80 Value(int near) {
+   return v;
+ }
+ 
++// FIST operands: magnitudes around the integer range of every width
++// (exact integers, ties, fractions below one, the m16/m32/m64 limits);
++// now and then any value (mostly out of range).
++F80 IntValue() {
++  if (Rand() % 8 == 0) return Value(0x3FFF);
++  F80 v;
++  const int k = int(Rand() % 4);
++  if (k == 0) {  // a width's limit, give or take a little, with a fraction
++    static const int kBits[] = {15, 31, 63};
++    const int w = kBits[Rand() % 3];
++    uint64_t mag = (1ull << w) - 2 + Rand() % 5;  // 2^w - 2 .. 2^w + 2
++    if (w == 63 && mag < (1ull << 62)) mag = 1ull << 62;  // no wrap
++    int lz = __builtin_clzll(mag);
++    uint64_t frac = Rand() % 4 == 0 ? 0 : Rand() >> (64 - lz);  // bits below the point
++    unsigned __int128 x = ((unsigned __int128)mag << 64 | frac) << lz;  // normalised
++    v = {uint64_t(x >> 64), uint16_t(0x3FFF + 63 - lz)};
++  } else {
++    const int e = -4 + int(Rand() % 70);  // unbiased exponent -4 .. 65
++    uint64_t sig = Sig();
++    if (e >= 0 && e <= 62) {
++      const uint64_t point = 1ull << (63 - e);  // value 1 in sig units (e < 63)
++      switch (Rand() % 4) {
++        case 0: sig &= ~(point - 1); break;                               // integer
++        case 1: sig = (sig & ~(point - 1)) | (point >> 1); break;         // tie
++        case 2: sig = (sig & ~(point - 1)) | (point >> 1) | (Rand() & 1 ? 1 : 0); break;
++        default: break;
++      }
++      sig |= 0x8000000000000000ull;
++    } else if (e == -1 && Rand() % 2) {
++      sig = 0x8000000000000000ull;  // exactly one half
++    }
++    v = {sig, uint16_t(0x3FFF + e)};
++  }
++  if (Rand() % 16 == 0) v = {0, 0};
++  if (Rand() & 1) v.se |= 0x8000;
++  return v;
++}
++
+ struct Snap {
+   F80 r[8];
+   uint16_t sw, tw;
+@@ -133,6 +171,13 @@ namespace run = recomp::x87::run;
+ void CountModel(uint16_t cw, F80 a, F80 b, int k, bool st0_first) {
+   static const Op kOps[] = {Op::Add, Op::Mul, Op::Sub, Op::SubR, Op::Div, Op::DivR};
+   run::V va = run::ToV(a), vb = run::ToV(b);
++  if (k >= 11) {
++    static const int64_t kLo[] = {INT16_MIN, INT32_MIN, INT64_MIN};
++    static const int64_t kHi[] = {INT16_MAX, INT32_MAX, INT64_MAX};
++    run::SV sv;
++    Count(kModelStoreInt, run::StoreIntCore(cw, va, kLo[k - 11], kHi[k - 11], &sv));
++    return;
++  }
+   if (k >= 6) {
+     run::SV sv;
+     Count(kModelStore, k == 6 ? run::StoreCore(cw, va, 23, 127, 254, &sv)
+@@ -158,7 +203,8 @@ void CountModel(uint16_t cw, F80 a, F80 b, int k, bool st0_first) {
+ }
+ 
+ // k < 6: arithmetic; 6: fst m32; 7: fst m64 (result in r[0].sig);
+-// 8: fsin, 9: fcos, 10: fsincos.
++// 8: fsin, 9: fcos, 10: fsincos; 11/12/13: fist m16/m32/m64 (result in
++// r[0].sig).
+ Snap Run(bool softfloat_only, uint16_t cw, F80 a, F80 b, int k, bool st0_first) {
+   static const Op kOps[] = {Op::Add, Op::Mul, Op::Sub, Op::SubR, Op::Div, Op::DivR};
+   recomp::x87::g_softfloat_only = softfloat_only;
+@@ -178,11 +224,17 @@ Snap Run(bool softfloat_only, uint16_t cw, F80 a, F80 b, int k, bool st0_first)
+     recomp::x87::Cos(s);
+   else if (k == 10)
+     recomp::x87::SinCos(s);
++  else if (k == 11)
++    stored = uint64_t(int64_t(recomp::x87::StoreI16(s)));
++  else if (k == 12)
++    stored = uint64_t(int64_t(recomp::x87::StoreI32(s)));
++  else if (k == 13)
++    stored = uint64_t(recomp::x87::StoreI64(s));
+   else if (st0_first)
+     recomp::x87::ArithSt0Sti(s, kOps[k], 1);
+   else
+     recomp::x87::ArithStiSt0(s, kOps[k], 1);
+-  if (!softfloat_only && k < 8) CountModel(cw, a, b, k, st0_first);
++  if (!softfloat_only && (k < 8 || k >= 11)) CountModel(cw, a, b, k, st0_first);
+   Snap r{};
+   for (int i = 0; i < 8; i++) r.r[i] = s.r[i];
+   r.r[0].sig ^= stored;  // empty slot after two pushes; carries the store
+@@ -332,6 +384,15 @@ long RunForms(long n) {
+   arith("LoadF64Fast", run::LoadF64Fast(m64), [&] { return run::LoadF64(m64); });
+   store("StoreF32Fast", run::StoreF32Fast(cw, a), [&] { return run::StoreF32(cw, a); });
+   store("StoreF64Fast", run::StoreF64Fast(cw, a), [&] { return run::StoreF64(cw, a); });
++  {  // FIST: the run stores take StoreIntCore first unless g_softfloat_only
++    run::V iv = Rand() % 8 == 0 ? a : run::ToV(IntValue());
++    run::SV sv;
++    Count(kStoreInt, run::StoreIntCore(cw, iv, INT32_MIN, INT32_MAX, &sv));
++    store("StoreI16Fast", run::StoreI16Fast(cw, iv), [&] { return run::StoreI16(cw, iv); });
++    store("StoreI32Fast", run::StoreI32Fast(cw, iv), [&] { return run::StoreI32(cw, iv); });
++    store("StoreI64Fast", run::StoreI64Fast(cw, iv), [&] { return run::StoreI64(cw, iv); });
++    store("StoreI32", run::StoreI32(cw, iv), [&] { return run::StoreI32(cw, iv); });
++  }
+   bool quiet = Rand() & 1;
+   cmp("CompareFast", run::CompareFast(a, b, quiet), run::Compare(a, b, quiet));
+   cmp("CompareF32Fast", run::CompareF32Fast(a, m32), run::CompareF32(a, m32));
+@@ -559,6 +620,34 @@ long DoubleForms() {
+                 x, s32.bits, s32.meta, r32.bits, r32.meta);
+     ++fails;
+   }
++  // FIST: integers, ties and fractions around every width's limits, and
++  // the value above. The host answers when the rounded value fits.
++  double xi = x;
++  switch (Rand() % 4) {
++    case 0: {
++      static const double kEnd[] = {0x1p15, 0x1p31, 0x1p63};
++      const double end = kEnd[Rand() % 3];
++      xi = end + double(int(Rand() % 9) - 4) * (end >= 0x1p63 ? 1024.0 : 0.25);
++      break;
++    }
++    case 1: xi = double(int64_t(Rand() % 4096) - 2048) * 0.25; break;  // ties, quarters
++    case 2: xi = std::ldexp(double(Rand() >> 11), -int(Rand() % 64)); break;
++    default: break;
++  }
++  if (Rand() & 1) xi = -xi;
++  {
++    const double ri = __builtin_roundeven(xi);
++    Count(kStoreIntD, ri >= -0x1p31 && ri < 0x1p31);
++    const run::SV d[3] = {run::StoreI16D(kCw, xi), run::StoreI32D(kCw, xi), run::StoreI64D(kCw, xi)};
++    const run::SV e[3] = {run::StoreI16(kCw, run::FromD(xi)), run::StoreI32(kCw, run::FromD(xi)),
++                          run::StoreI64(kCw, run::FromD(xi))};
++    for (int w = 0; w < 3; w++)
++      if (!SameSV(d[w], e[w])) {
++        std::printf("FAIL StoreI%dD %a: %016" PRIX64 " %" PRIX64 " soft %016" PRIX64 " %" PRIX64
++                    "\n", 16 << w, xi, d[w].bits, d[w].meta, e[w].bits, e[w].meta);
++        ++fails;
++      }
++  }
+   run::SV r64 = run::StoreF64(kCw, run::FromD(x));
+   if (run::StoreF64D(x) != r64.bits || r64.meta) {
+     std::printf("FAIL StoreF64D %a\n", x);
+@@ -590,8 +679,9 @@ int main(int argc, char** argv) {
+       argc > 2 ? std::strtoull(argv[2], nullptr, 0) : uint64_t(rd()) << 32 | rd();
+   std::printf("seed 0x%" PRIX64 "\n", seed);
+   g_rng.seed(seed);
+-  static const char* kNames[] = {"add", "mul", "sub", "subr", "div", "divr",
+-                                 "fst m32", "fst m64", "fsin", "fcos", "fsincos"};
++  static const char* kNames[] = {"add",  "mul",  "sub",     "subr",     "div",
++                                 "divr", "fst m32", "fst m64", "fsin", "fcos",
++                                 "fsincos", "fist m16", "fist m32", "fist m64"};
+   static const uint16_t kPc[] = {0x0000, 0x0200, 0x0300};
+   long fails = 0;
+   for (long n = 0; n < cases; n++) {
+@@ -609,15 +699,16 @@ int main(int argc, char** argv) {
+       if (!(a.se & 0x7FFF)) a.se |= 0x3FFF;
+       if (!(b.se & 0x7FFF)) b.se |= 0x3FFF;
+     }
+-    int k = int(Rand() % 11);
+-    if (k >= 8) a = Angle();
++    int k = int(Rand() % 14);
++    if (k >= 8 && k <= 10) a = Angle();
++    if (k >= 11) a = IntValue();
+     bool st0_first = Rand() & 1;
+     Snap fast = Run(false, cw, a, b, k, st0_first);
+     Snap ref = Run(true, cw, a, b, k, st0_first);
+     if (Same(fast, ref)) continue;
+     if (++fails <= 20) {
+       int dst = st0_first ? 0 : 1;  // physical reg after the two pushes
+-      int p = k == 6 || k == 7 ? 0 : k >= 8 ? 6 : (6 + dst) & 7;
++      int p = k == 6 || k == 7 || k >= 11 ? 0 : k >= 8 ? 6 : (6 + dst) & 7;
+       std::printf("FAIL %s%s cw=%04X a=%04X:%016" PRIX64 " b=%04X:%016" PRIX64
+                   "\n  fast %04X:%016" PRIX64 " sw=%04X\n  soft %04X:%016" PRIX64
+                   " sw=%04X\n",
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
-index 386100c..ff8a954 100644
+index 386100c..a7ca8c7 100644
 --- a/tools/lifter_x86/emit.cpp
 +++ b/tools/lifter_x86/emit.cpp
 @@ -207,6 +207,15 @@ bool IsSse(const ZydisDecodedInstruction& d) {
@@ -5154,6 +5587,24 @@ index 386100c..ff8a954 100644
    void EmitAvx();
    // ---- AVX: VEX operands by 128-bit half (h = 0: c.xmm, 1: c.ymm_hi) ----
    static int VecIndex(ZydisRegister r) {
+@@ -1265,7 +1275,7 @@ bool InsnEmitter::EmitX87Fast(X87Sim& sim) {
+       int b = Bytes(mem);
+       if (b != 2 && b != 4 && b != 8) return false;
+       std::string x = sim.Read(0);
+-      L(Fmt("const auto r = %s::StoreI%d(rcw, %s);", R, b * 8, x.c_str()));
++      L(Fmt("const auto r = %s::StoreI%dFast(rcw, %s);", R, b * 8, x.c_str()));
+       L(Fmt("::recomp::lift::Wr<uint%d_t>(B, m%d, uint%d_t(r.bits));", b * 8, mem, b * 8));
+       stored();
+       if (m == ZYDIS_MNEMONIC_FISTP) sim.Pop();
+@@ -1478,7 +1488,7 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
+       int b = Bytes(mem);
+       if (b != 2 && b != 4 && b != 8) return false;
+       std::string x = sim.Read(0);
+-      L(Fmt("const auto r = %s::StoreI%d(rcw, %s::FromD(%s));", R, b * 8, R, x.c_str()));
++      L(Fmt("const auto r = %s::StoreI%dD(rcw, %s);", R, b * 8, x.c_str()));
+       L(Fmt("::recomp::lift::Wr<uint%d_t>(B, m%d, uint%d_t(r.bits));", b * 8, mem, b * 8));
+       L(Fmt("rfl |= %s::Flags(r);", R));
+       c1(Fmt("%s::Up(r)", R));
 @@ -1551,6 +1561,95 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
    }
  }

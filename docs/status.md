@@ -181,6 +181,15 @@
   frame (software cursor save-under Blt from the back buffer), ~6% other
   HLE. ~214 draws/frame. Uncapped is still 60 (Metal has no mailbox;
   presents are tied to the 60 Hz display).
+- x87 FIST fast path (SwARc): FIST/FISTP m16/m32/m64 in integers
+  (`run::StoreIntCore`, inline `run::StoreI*Fast` in F80 runs) and on
+  host doubles (`run::StoreI*D`, roundeven) in double runs; FILD inline.
+  Fuzzed against SoftFloat in `x87_fast_test` with planted bugs 18-21.
+  Re-lift diff: only the 808 + 520 FIST sites changed. x87 library time
+  on the main thread 21% -> ~1%; whole process in-game 0.69 -> 0.62 of
+  one core (menu ~0.65). The main thread is now ~40% lifted software
+  T&L (3dfpfpu), the rest the game's own code, gfx Blt pixel loops and
+  the cursor readback.
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
@@ -188,6 +197,9 @@
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.
 - SwARc ctest `pacing` (and once `write_watch`) can fail under heavy CPU
   load right after a build; they pass when rerun.
+- `check_hero_move.py` once captured no screenshots at all (no crash
+  report; its game output goes to /dev/null); it passed on rerun, and the same
+  flow ran 4/4 times to the end with logs kept.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).
 - GDI text/fills into memory-backed surface HDCs work and current menu/options/
   difficulty/tutorial UI renders fully; GDI bitmaps/icons, clipping regions,
@@ -202,9 +214,9 @@
   character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
 ## Next step
-- CPU footprint (in order): exact FIST fast path in the x87 model (and
-  fewer SoftFloat TLS lookups); remove the per-frame cursor readback
-  stall; native replacement of the software T&L pipeline. Then more
+- CPU footprint (in order): remove the per-frame cursor readback stall
+  (and the per-pixel Blt loops: RawPixel/PutRawPixel/BitsPerPixel);
+  native replacement of the software T&L pipeline. Then more
   resolutions and fullscreen.
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
