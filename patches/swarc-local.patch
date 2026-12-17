@@ -1,8 +1,16 @@
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
-index c8e55e3..2bde608 100644
+index c8e55e3..c68bf6e 100644
 --- a/platforms/win32/CMakeLists.txt
 +++ b/platforms/win32/CMakeLists.txt
-@@ -41,6 +41,10 @@ add_library(recomp_win32 SHARED
+@@ -25,6 +25,7 @@ add_library(recomp_win32 SHARED
+   src/win32/process.cpp
+   src/win32/hle.cpp
+   src/win32/kernel32.cpp
++  src/win32/winmm_mmio.cpp
+   src/win32/winmm_timer.cpp
+   src/win32/kernel32_file.cpp
+   src/win32/kernel32_sync.cpp
+@@ -41,6 +42,10 @@ add_library(recomp_win32 SHARED
  target_include_directories(recomp_win32 PUBLIC src)
  target_link_libraries(recomp_win32 PUBLIC recomp_x86 recomp_pe SDL3::SDL3
                        PRIVATE recomp_gfx)  # user32: gfx::FitRect, gfx/present.h
@@ -13,7 +21,7 @@ index c8e55e3..2bde608 100644
  # Nothing in a game refers to an HLE module's symbols: keep the linker
  # from dropping them where it links --as-needed (ld64 keeps every dylib).
  if(NOT APPLE)
-@@ -80,6 +84,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
+@@ -80,6 +85,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
  add_library(recomp_dinput8 SHARED src/win32/dinput8.cpp)
  target_link_libraries(recomp_dinput8 PUBLIC recomp_win32 recomp_xinput)
  
@@ -24,6 +32,58 @@ index c8e55e3..2bde608 100644
  # Direct3D 9 and D3DX 9 over gfx::Device.
  add_library(recomp_d3d9 SHARED src/win32/d3d9.cpp
    src/win32/d3d9_draw.cpp src/win32/d3d9_resource.cpp
+diff --git a/platforms/win32/docs/miles.md b/platforms/win32/docs/miles.md
+index 0a35722..ab52f8c 100644
+--- a/platforms/win32/docs/miles.md
++++ b/platforms/win32/docs/miles.md
+@@ -10,11 +10,47 @@ and what they are for. The builds:
+ | mss32.dll | 6.5e | 0x21100000 | 7855b8fbae917cb8449f2d4361ab61b5ecec4df0a11130d797cb0aa99b4260ea |
+ | miles/msssoft.m3d | 6.5e ("Miles Fast 2D Positional Audio") | 0x22400000 | 62233bebccb6aeb97370a8499c577e2982f46924e3a1bc55c53fa1f8a2404252 |
+ | Mssfast.m3d | 6.1c ("Miles Fast 2D Positional Audio") | 0x22600000 | |
++| mss32.dll | 5.0p | 0x21000000 | 0974b244354a5d13e0711db15430c05f7949dc279b63897146f304d1401153fc |
++| mp3dec.asi | 5.0p ("MSS MPEG Layer 3 Audio Decoder") | 0x22000000 | 6878afae0c8ce9a5b92aeb63b79f1f8bb5d26dc98df6b826abc3682a20d01856 |
+ 
+ Arithmetic, unless stated otherwise: x87, control word never set by
+ Miles, so the Windows default 53-bit precision on its mixer thread:
+ every operation rounds to double, every "float(...)" to float.
+ 
++## Miles 5.0p sample pipeline and ASI codecs
++Implemented in mss32.cpp ("ASI codecs"). In 5.0 the processing pipeline
++lives inside the HSAMPLE, and games use it directly: they put the MP3
++codec on a spare sample and call its entry points to decode music
++themselves, feeding the PCM to another sample with AIL_load_sample_buffer.
++
++- The version banner ("MIDI Listing - Version 5.0p") is the same
++  "Version X.Y" pattern 6.x uses; AIL_startup reads it.
++- AIL_set_sample_processor (0x21003D50, body 0x210137C0): stage 4 means
++  every stage; the SPINFO of stage n is at S + 0x13C + n * 0x68:
++  +0 active flag, +4 HPROVIDER, +8 the stage struct. For DP_ASI_DECODER
++  (0) the stage struct is the ASISTAGE, filled by RIB_request_interface
++  from the provider: +0x00 ASI_stream_open, +0x04 ASI_stream_process,
++  +0x08 ASI_stream_seek, +0x0C ASI_stream_close, +0x10
++  ASI_stream_attribute, +0x14 ASI_stream_set_preference, then HATTRIB
++  handles: +0x18 "Input bit rate", +0x1C "Input sample rate", +0x20
++  "Input sample width", +0x24 "Input channels", +0x28 "Output bit rate",
++  +0x2C "Output sample rate", +0x30 "Output sample width", +0x34 "Output
++  channels", +0x38 "Position", +0x3C "Percent done". It returns the
++  stage's previous provider. AIL_init_sample keeps the pipeline.
++- The codec entry points are stdcall: open(user, fetch, total_size) ->
++  HASISTREAM; process(stream, buffer, bytes) -> bytes of PCM written;
++  seek(stream, offset) (-1: reset at the current place); close(stream);
++  attribute(stream, HATTRIB) -> integer value. The game's fetch callback
++  is fetch(user, dest, bytes, offset) -> bytes, offset -1 meaning
++  "continue".
++- RIB_find_file_provider("ASI codec", "Input file types", ".mp3") finds
++  the codec loaded from mp3dec.asi (6.x: mssmp3.asi); 0 when none is
++  installed.
++
++Ours decodes with libavcodec (audio::MakeMp3Source), reading the whole
++input through the fetch callback at open, and returns 16-bit PCM at the
++file's rate and channel count.
++
+ ## Miles 6.5e digital reverb
+ Implemented by runtime/audio/digital_reverb; checked bit for bit by
+ recomp_add_digital_reverb_test.
 diff --git a/platforms/win32/src/win32/binkw32.cpp b/platforms/win32/src/win32/binkw32.cpp
 index 907ecda..c032ef0 100644
 --- a/platforms/win32/src/win32/binkw32.cpp
@@ -2333,10 +2393,37 @@ index fe5f376..7a8ba28 100644
  }  // namespace
  }  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/mss32.cpp b/platforms/win32/src/win32/mss32.cpp
-index d09f448..df56264 100644
+index d09f448..2ad5144 100644
 --- a/platforms/win32/src/win32/mss32.cpp
 +++ b/platforms/win32/src/win32/mss32.cpp
-@@ -83,6 +83,7 @@ struct Sample {
+@@ -1,4 +1,5 @@
+-// mss32 (Miles Sound System 6.x): the entry points games import,
++// mss32 (Miles Sound System 6.x, and 5.0's sample pipeline / ASI codecs):
++// the entry points games import,
+ // implemented on the host mixer (runtime/audio). 2D samples (from WAV
+ // files or headerless PCM / IMA ADPCM in memory, and double-buffered
+ // streaming), 3D samples, MP3/WAV streams, timers and format conversion.
+@@ -23,13 +24,17 @@
+ // locks. A sequence number per sample drops end-of-sample events that a
+ // restart on the game thread has made stale.
+ //
+-// Handles are small zeroed guest blocks, so they are real, distinct guest
+-// pointers; the game never looks inside them.
++// Handles are zeroed guest blocks, so they are real, distinct guest
++// pointers. Games do not look inside them, with one exception: Miles 5.0
++// keeps a sample's processing pipeline (AIL_set_sample_processor) inside
++// the HSAMPLE, and games call an ASI decoder stage's functions through it
++// (see "ASI codecs" below), so blocks are large enough to hold it.
+ 
+ #include "win32/mss32.h"
+ 
+ #include <algorithm>
+ #include <bit>
++#include <cctype>
+ #include <chrono>
+ #include <cmath>
+ #include <cstddef>
+@@ -83,6 +88,7 @@ struct Sample {
    int bytes_per_frame = 0;  // of the loaded WAV
    int64_t length = 0;       // frames
    uint32_t eos_cb = 0;
@@ -2344,7 +2431,7 @@ index d09f448..df56264 100644
    uint32_t seq = 0;   // bumped whenever an old end-of-sample event goes stale
    float vol = 1.0f, pan = 0.5f;  // Miles 6.5 levels (S32 APIs map to them)
    float dry = 1.0f, wet = 0.0f;  // digital master reverb levels
-@@ -119,6 +120,12 @@ struct Timer {
+@@ -119,6 +125,12 @@ struct Timer {
    Clock::time_point next;
  };
  
@@ -2357,7 +2444,7 @@ index d09f448..df56264 100644
  struct State {
    // Guarded by the mixer lock (one lock for Miles state and voices).
    std::map<uint32_t, uint32_t> prefs;
-@@ -134,6 +141,7 @@ struct State {
+@@ -134,6 +146,7 @@ struct State {
    std::map<uint32_t, std::unique_ptr<Stream>> streams;
    std::vector<uint32_t> free_blocks;  // guest handle blocks to reuse
    std::map<uint32_t, Timer> timers;   // by HTIMER
@@ -2365,7 +2452,84 @@ index d09f448..df56264 100644
    uint32_t next_timer = 1;  // 0 reads as "no timer" to the game
    bool service_started = false;
    uint32_t provider_names[kProviderCount] = {};
-@@ -1901,6 +1909,202 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
+@@ -142,6 +155,7 @@ struct State {
+   Prov active = Prov::kFast2D;
+   uint32_t seq = 0;  // source of Sample/Stream::seq, unique across reuse
+   bool float_api = false;  // Miles 6.5 or later (see the file comment)
++  bool pipeline_in_sample = false;  // Miles 5.0 (see "ASI codecs")
+   float distance_factor = 1.0f;
+ };
+ 
+@@ -162,14 +176,17 @@ void InitPrefs(State& s) {
+   s.prefs[42] = 8;    // DIG_DS_MIX_FRAGMENT_CNT
+ }
+ 
++// Room for Miles 5.0's HSAMPLE pipeline (kSpinfo + 3 * kSpinfoSize).
++constexpr uint32_t kBlockSize = 0x280;
++
+ uint32_t NewBlock(State& s) {
+   if (!s.free_blocks.empty()) {
+     uint32_t b = s.free_blocks.back();
+     s.free_blocks.pop_back();
+-    std::memset(GPtr(b), 0, 32);
++    std::memset(GPtr(b), 0, kBlockSize);
+     return b;
+   }
+-  return HeapAllocProcess(32, true);
++  return HeapAllocProcess(kBlockSize, true);
+ }
+ 
+ float F(uint32_t bits) { return std::bit_cast<float>(bits); }
+@@ -494,28 +511,37 @@ uint32_t SetFile(Ctx& c, uint32_t h, uint32_t image, bool is3d, const char* fn)
+ 
+ // ---- library / driver ---------------------------------------------------------------
+ 
+-// "Version 6.5e" in the game's own mss32.dll: 6.5 or later uses the F32
+-// API variants.
+-bool GameMilesIsFloatApi() {
++// The generation of the game's own mss32.dll, from its "Version 6.5e"
++// style banner: {major, minor}, or {0, 0} if none is found. 6.5 or later
++// uses the F32 API variants; 5.0 keeps the pipeline in the HSAMPLE.
++struct MilesVersion {
++  int major = 0, minor = 0;
++};
++MilesVersion GameMilesVersion() {
+   std::string path = HostPath(GuestGameDir() + "\\mss32.dll");
+   FILE* f = std::fopen(path.c_str(), "rb");
+-  if (!f) return false;
++  if (!f) return {};
+   std::vector<char> b(1 << 20);
+   size_t n = std::fread(b.data(), 1, b.size(), f);
+   std::fclose(f);
+   std::string s(b.data(), n);
+-  size_t at = s.find("Version 6.");
+-  if (at == std::string::npos) return false;
+-  int minor = std::atoi(s.c_str() + at + 10);
+-  RECOMP_TRACE("  mss32: game ships Miles 6.%d\n", minor);
+-  return minor >= 5;
++  for (size_t at = s.find("Version "); at != std::string::npos; at = s.find("Version ", at + 1)) {
++    const char* p = s.c_str() + at + 8;
++    if (p[0] >= '1' && p[0] <= '9' && p[1] == '.' && p[2] >= '0' && p[2] <= '9') {
++      MilesVersion v{p[0] - '0', std::atoi(p + 2)};
++      RECOMP_TRACE("  mss32: game ships Miles %d.%d\n", v.major, v.minor);
++      return v;
++    }
++  }
++  return {};
+ }
+ 
+ HLE_NAMED("mss32.dll", "_AIL_startup@0", AIL_startup, 0) {
+-  bool fl = GameMilesIsFloatApi();
++  MilesVersion v = GameMilesVersion();
+   std::lock_guard<std::mutex> l(Mu());
+   InitPrefs(S());
+-  S().float_api = fl;
++  S().float_api = v.major > 6 || (v.major == 6 && v.minor >= 5);
++  S().pipeline_in_sample = v.major == 5 && v.minor == 0;
+   return 1;
+ }
+ 
+@@ -1901,6 +1927,409 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
    return 1;
  }
  
@@ -2441,7 +2605,215 @@ index d09f448..df56264 100644
 +  return 0;
 +}
 +
++// ---- ASI codecs ------------------------------------------------------------------
++//
++// Miles finds codecs ("ASI codec" providers, *.asi next to mss32.dll) by
++// file type with RIB_find_file_provider. The MPEG layer 3 decoder is the
++// one games use: ours decodes through libavcodec (audio::MakeMp3Source).
++//
++// Miles 5.0 (5.0p checked) keeps a sample's pipeline in the HSAMPLE: SPINFO
++// stages from +0x13C, 0x68 bytes each, DP_ASI_DECODER first; a stage is
++// {active, HPROVIDER, ASISTAGE}. AIL_set_sample_processor(S, DP_ASI_DECODER,
++// codec) fills the ASISTAGE with the codec's entry points and attribute
++// handles, and games call them through it to decode a file themselves:
++// ASI_stream_open(user, fetch_cb, total_size) pulls input with
++// fetch_cb(user, dest, bytes, offset) (offset -1: where it left off);
++// ASI_stream_process(stream, buffer, bytes) writes output PCM. All are
++// stdcall. Miles 6 moved the pipeline out of the HSAMPLE; for it the
++// processor call is still a no-op.
++
++constexpr uint32_t kSpinfo = 0x13C, kSpinfoSize = 0x68;
++constexpr uint32_t kDpAsiDecoder = 0;
++// ASISTAGE: six entry points, then HATTRIB handles in this order.
++enum AsiAttr : uint32_t {
++  kInBitRate = 1, kInRate, kInBits, kInChannels, kOutBitRate, kOutRate, kOutBits,
++  kOutChannels, kPosition, kPercentDone, kAsiAttrCount = kPercentDone
++};
++constexpr const char* kAsiEntries[] = {"<ASI_stream_open>",  "<ASI_stream_process>",
++                                       "<ASI_stream_seek>",  "<ASI_stream_close>",
++                                       "<ASI_stream_attribute>", "<ASI_stream_set_preference>"};
++
++struct AsiStream {
++  std::unique_ptr<audio::Source> src;
++  size_t input_bytes = 0;
++  std::vector<float> buf;
++};
++std::mutex g_asi_mu;  // decoding runs outside the mixer lock
++std::map<uint32_t, std::unique_ptr<AsiStream>> g_asi;  // by HASISTREAM
++uint32_t g_mp3_provider = 0;
++
++bool GameShipsFile(const char* name) {
++  for (const char* dir : {"", "\\miles"}) {
++    FILE* f = std::fopen(HostPath(GuestGameDir() + dir + "\\" + name).c_str(), "rb");
++    if (f) {
++      std::fclose(f);
++      return true;
++    }
++  }
++  return false;
++}
++
++// RIB_find_file_provider(interface_name, attribute_name, file_suffix).
++HLE_NAMED("mss32.dll", "RIB_find_file_provider", RIB_find_file_provider, 3) {
++  std::string iface = GStr(Arg(c, 0)), attr = GStr(Arg(c, 1)), suffix = GStr(Arg(c, 2));
++  std::string lower = suffix;
++  for (char& ch : lower) ch = char(std::tolower(uint8_t(ch)));
++  if (iface == "ASI codec" && attr == "Input file types") {
++    // Miles 5's decoder is mp3dec.asi, Miles 6's mssmp3.asi.
++    if ((lower == ".mp3" || lower == "mp3") &&
++        (GameShipsFile("mp3dec.asi") || GameShipsFile("mssmp3.asi"))) {
++      std::lock_guard<std::mutex> l(Mu());
++      if (!g_mp3_provider) g_mp3_provider = NewBlock(S());
++      return g_mp3_provider;
++    }
++    return 0;  // no codec for that type: Miles returns 0 as well
++  }
++  WarnF("mss32: RIB_find_file_provider(%s, %s, %s): interface not implemented\n",
++        iface.c_str(), attr.c_str(), suffix.c_str());
++  return 0;
++}
++
++// AIL_set_sample_processor(S, pipeline_stage, provider) -> previous provider.
 +HLE_NAMED("mss32.dll", "_AIL_set_sample_processor@12", AIL_set_sample_processor, 3) {
++  uint32_t h = Arg(c, 0), stage = Arg(c, 1), prov = Arg(c, 2);
++  std::lock_guard<std::mutex> l(Mu());
++  if (!S().pipeline_in_sample) return 0;
++  if (!FindSample(h, false, "AIL_set_sample_processor")) return 0;
++  if (stage != kDpAsiDecoder) {
++    if (prov) WarnF("mss32: AIL_set_sample_processor: stage %u not implemented\n", stage);
++    return 0;
++  }
++  uint32_t sp = h + kSpinfo + stage * kSpinfoSize;
++  uint32_t old = Rd32(sp + 4);
++  std::memset(GPtr(sp), 0, kSpinfoSize);
++  if (!prov) return old;
++  if (prov != g_mp3_provider) {
++    WarnF("mss32: AIL_set_sample_processor: unknown ASI provider %08X\n", prov);
++    return old;
++  }
++  Wr32(sp, 1);
++  Wr32(sp + 4, prov);
++  uint32_t asi = sp + 8;
++  for (uint32_t i = 0; i < std::size(kAsiEntries); i++)
++    Wr32(asi + 4 * i, ThunkFor("mss32.dll", kAsiEntries[i]));
++  for (uint32_t a = 1; a <= kAsiAttrCount; a++) Wr32(asi + 0x14 + 4 * a, a);
++  return old;
++}
++
++// ASI_stream_open(U32 user, fetch_cb, U32 total_size) -> HASISTREAM or 0.
++// Reads the whole input up front (music files are a few MB).
++HLE_NAMED("mss32.dll", "<ASI_stream_open>", ASI_stream_open, 3) {
++  uint32_t user = Arg(c, 0), fetch = Arg(c, 1), total = Arg(c, 2);
++  constexpr uint32_t kBuf = 0x10000;
++  static uint32_t scratch = 0;
++  if (!scratch) scratch = HeapAllocProcess(kBuf, true);
++  auto bytes = std::make_shared<std::vector<uint8_t>>();
++  for (;;) {
++    uint32_t want = kBuf;
++    if (total && total - bytes->size() < want) want = uint32_t(total - bytes->size());
++    if (!want) break;
++    uint32_t got = CallGuest(c, fetch, {user, scratch, want, 0xFFFFFFFFu});
++    if (!got || got > want) break;
++    bytes->insert(bytes->end(), GPtr(scratch), GPtr(scratch) + got);
++    if (bytes->size() > (256u << 20)) break;
++  }
++  std::string err;
++  auto src = audio::MakeMp3Source(bytes, &err);
++  if (!src) {
++    WarnF("mss32: ASI_stream_open: %zu bytes: %s\n", bytes->size(), err.c_str());
++    return 0;
++  }
++  uint32_t h;
++  {
++    std::lock_guard<std::mutex> l(Mu());
++    h = NewBlock(S());
++  }
++  auto st = std::make_unique<AsiStream>();
++  st->src = std::move(src);
++  st->input_bytes = bytes->size();
++  std::lock_guard<std::mutex> l(g_asi_mu);
++  g_asi[h] = std::move(st);
++  return h;
++}
++
++AsiStream* FindAsi(uint32_t h, const char* fn) {
++  auto it = g_asi.find(h);
++  if (it == g_asi.end()) {
++    WarnF("mss32: %s: unknown ASI stream %08X\n", fn, h);
++    return nullptr;
++  }
++  return it->second.get();
++}
++
++// ASI_stream_process(stream, void* buffer, S32 request_size) -> bytes
++// written: 16-bit signed PCM, interleaved; fewer at the end of the input.
++HLE_NAMED("mss32.dll", "<ASI_stream_process>", ASI_stream_process, 3) {
++  uint32_t out = Arg(c, 1);
++  int32_t want = int32_t(Arg(c, 2));
++  std::lock_guard<std::mutex> l(g_asi_mu);
++  AsiStream* st = FindAsi(Arg(c, 0), "ASI_stream_process");
++  if (!st || want <= 0) return 0;
++  int ch = st->src->channels();
++  int frames = want / (2 * ch);
++  st->buf.resize(size_t(frames) * ch);
++  int got = st->src->Read(st->buf.data(), frames);
++  uint8_t* p = GPtr(out);
++  for (int i = 0; i < got * ch; i++) {
++    float v = std::clamp(st->buf[i], -1.0f, 1.0f) * 32767.0f;
++    int16_t x = int16_t(std::lrint(v));
++    std::memcpy(p + 2 * i, &x, 2);
++  }
++  return uint32_t(got * ch * 2);
++}
++
++// ASI_stream_seek(stream, S32 offset): -1 only resets the decoder at the
++// current place; 0 restarts. Input byte offsets inside the data are not
++// implemented.
++HLE_NAMED("mss32.dll", "<ASI_stream_seek>", ASI_stream_seek, 2) {
++  int32_t off = int32_t(Arg(c, 1));
++  std::lock_guard<std::mutex> l(g_asi_mu);
++  AsiStream* st = FindAsi(Arg(c, 0), "ASI_stream_seek");
++  if (!st || off == -1) return 0;
++  if (off != 0) WarnF("mss32: ASI_stream_seek(%d): only 0 and -1 are implemented\n", off);
++  st->src->Seek(0);
++  return 0;
++}
++
++HLE_NAMED("mss32.dll", "<ASI_stream_close>", ASI_stream_close, 1) {
++  uint32_t h = Arg(c, 0);
++  {
++    std::lock_guard<std::mutex> l(g_asi_mu);
++    if (!FindAsi(h, "ASI_stream_close")) return 0;
++    g_asi.erase(h);
++  }
++  std::lock_guard<std::mutex> l(Mu());
++  S().free_blocks.push_back(h);
++  return 0;
++}
++
++// ASI_stream_attribute(stream, HATTRIB) -> value (integers here).
++HLE_NAMED("mss32.dll", "<ASI_stream_attribute>", ASI_stream_attribute, 2) {
++  uint32_t attr = Arg(c, 1);
++  std::lock_guard<std::mutex> l(g_asi_mu);
++  AsiStream* st = FindAsi(Arg(c, 0), "ASI_stream_attribute");
++  if (!st) return 0;
++  uint32_t rate = uint32_t(st->src->rate()), ch = uint32_t(st->src->channels());
++  switch (attr) {
++    case kInRate:
++    case kOutRate: return rate;
++    case kInChannels:
++    case kOutChannels: return ch;
++    case kInBits:
++    case kOutBits: return 16;
++    case kOutBitRate: return rate * ch * 16;
++    default:
++      WarnF("mss32: ASI_stream_attribute: attribute %u not implemented\n", attr);
++      return 0;
++  }
++}
++
++HLE_NAMED("mss32.dll", "<ASI_stream_set_preference>", ASI_stream_set_preference, 3) {
++  WarnF("mss32: ASI_stream_set_preference(%u): not implemented\n", Arg(c, 1));
 +  return 0;
 +}
 +
@@ -2561,7 +2933,6 @@ index d09f448..df56264 100644
 +  return 0;
 +}
 +
-+HLE_NAMED("mss32.dll", "RIB_find_file_provider", RIB_find_file_provider, 3) { return 0; }
 +
 +HLE_NAMED("mss32.dll", "_AIL_decompress_ASI@24", AIL_decompress_ASI, 6) { return 0; }
 +
@@ -3435,6 +3806,172 @@ index d72bda4..c6a7c46 100644
  }  // namespace
  }  // namespace hle
  }  // namespace recomp
+diff --git a/platforms/win32/src/win32/winmm_mmio.cpp b/platforms/win32/src/win32/winmm_mmio.cpp
+new file mode 100644
+index 0000000..0e4f179
+--- /dev/null
++++ b/platforms/win32/src/win32/winmm_mmio.cpp
+@@ -0,0 +1,115 @@
++// WinMM buffered file I/O (mmioOpen / mmioRead / mmioWrite / mmioSeek /
++// mmioClose) on host files, for games that read media files through it.
++// Only the plain DOS file I/O procedure: no custom or memory I/O
++// procedures, no MMIO_PARSE/EXIST/DELETE/GETTEMP, which stop loudly.
++// Reads and writes go straight to the file: MMIO_ALLOCBUF only changes
++// performance on Windows, so it is accepted and ignored.
++
++#include <cstdio>
++#include <map>
++#include <mutex>
++#include <string>
++
++#include "runtime/lazy_mem.h"
++#include "runtime/log.h"
++#include "win32/hle.h"
++#include "win32/kernel32_state.h"
++
++namespace recomp::hle {
++namespace {
++
++constexpr uint32_t MMIO_RWMODE = 0x3, MMIO_WRITE = 0x1, MMIO_READWRITE = 0x2;
++constexpr uint32_t MMIO_CREATE = 0x1000, MMIO_PARSE = 0x100, MMIO_DELETE = 0x200,
++                   MMIO_EXIST = 0x4000, MMIO_GETTEMP = 0x20000;
++constexpr uint32_t MMIOERR_CANNOTOPEN = 259;  // MMIOERR_BASE + 3
++// MMIOINFO: dwFlags, fccIOProc, pIOProc, wErrorRet, ...
++constexpr uint32_t kInfoFcc = 4, kInfoProc = 8, kInfoError = 12;
++
++std::mutex g_mu;
++std::map<uint32_t, FILE*> g_files;  // by HMMIO
++uint32_t g_next = 0x4D10;           // nonzero, small: never a guest pointer
++
++FILE* Find(uint32_t h) {
++  auto it = g_files.find(h);
++  return it == g_files.end() ? nullptr : it->second;
++}
++
++// mmioOpenA(LPSTR filename, LPMMIOINFO info, DWORD flags) -> HMMIO or 0.
++HLE("winmm.dll", mmioOpenA, 3) {
++  uint32_t name = Arg(c, 0), info = Arg(c, 1), flags = Arg(c, 2);
++  if (info && (Rd32(info + kInfoFcc) || Rd32(info + kInfoProc)))
++    FatalF("winmm: mmioOpenA: custom I/O procedures are not implemented\n");
++  if (flags & (MMIO_PARSE | MMIO_DELETE | MMIO_EXIST | MMIO_GETTEMP))
++    FatalF("winmm: mmioOpenA flags %08X not implemented\n", flags);
++  if (!name) FatalF("winmm: mmioOpenA without a file name (memory I/O) not implemented\n");
++  std::string path = GStr(name);
++  RECOMP_TRACE("  mmioOpenA(%s, %08X)\n", path.c_str(), flags);
++  uint32_t rw = flags & MMIO_RWMODE;
++  const char* mode = "rb";
++  PathAccess access = PathAccess::kRead;
++  if (flags & MMIO_CREATE) {
++    mode = rw == MMIO_READWRITE ? "w+b" : "wb";
++    access = PathAccess::kWrite;
++  } else if (rw == MMIO_WRITE || rw == MMIO_READWRITE) {
++    mode = "r+b";
++    access = PathAccess::kUpdate;
++  }
++  FILE* f = std::fopen(HostPath(path, access).c_str(), mode);
++  if (!f) {
++    if (info) Wr32(info + kInfoError, MMIOERR_CANNOTOPEN);
++    return 0;
++  }
++  std::lock_guard<std::mutex> l(g_mu);
++  uint32_t h = g_next++;
++  g_files[h] = f;
++  if (info) Wr32(info + kInfoError, 0);
++  return h;
++}
++
++// mmioRead(HMMIO, HPSTR buffer, LONG bytes) -> bytes read, or -1.
++HLE("winmm.dll", mmioRead, 3) {
++  int32_t n = int32_t(Arg(c, 2));
++  std::lock_guard<std::mutex> l(g_mu);
++  FILE* f = Find(Arg(c, 0));
++  if (!f || n < 0) return 0xFFFFFFFFu;
++  if (!n) return 0;
++  lazy::Touch(Arg(c, 1), uint32_t(n));  // as ReadFile: host writes do not fault
++  return uint32_t(std::fread(GPtr(Arg(c, 1)), 1, size_t(n), f));
++}
++
++// mmioWrite(HMMIO, char const* buffer, LONG bytes) -> bytes written, or -1.
++HLE("winmm.dll", mmioWrite, 3) {
++  int32_t n = int32_t(Arg(c, 2));
++  std::lock_guard<std::mutex> l(g_mu);
++  FILE* f = Find(Arg(c, 0));
++  if (!f || n < 0) return 0xFFFFFFFFu;
++  if (!n) return 0;
++  lazy::Touch(Arg(c, 1), uint32_t(n));
++  return uint32_t(std::fwrite(GPtr(Arg(c, 1)), 1, size_t(n), f));
++}
++
++// mmioSeek(HMMIO, LONG offset, int origin: SEEK_SET/CUR/END) -> new
++// position, or -1.
++HLE("winmm.dll", mmioSeek, 3) {
++  int32_t off = int32_t(Arg(c, 1));
++  uint32_t origin = Arg(c, 2);
++  std::lock_guard<std::mutex> l(g_mu);
++  FILE* f = Find(Arg(c, 0));
++  if (!f || origin > 2) return 0xFFFFFFFFu;
++  int whence = origin == 0 ? SEEK_SET : origin == 1 ? SEEK_CUR : SEEK_END;
++  if (std::fseek(f, off, whence) != 0) return 0xFFFFFFFFu;
++  return uint32_t(std::ftell(f));
++}
++
++// mmioClose(HMMIO, UINT flags) -> 0 (MMSYSERR_NOERROR).
++HLE("winmm.dll", mmioClose, 2) {
++  std::lock_guard<std::mutex> l(g_mu);
++  auto it = g_files.find(Arg(c, 0));
++  if (it == g_files.end()) return 0;
++  std::fclose(it->second);
++  g_files.erase(it);
++  return 0;
++}
++
++}  // namespace
++}  // namespace recomp::hle
+diff --git a/src/runtime/audio/mixer.cpp b/src/runtime/audio/mixer.cpp
+index 2331e6a..bb14ff1 100644
+--- a/src/runtime/audio/mixer.cpp
++++ b/src/runtime/audio/mixer.cpp
+@@ -5,8 +5,10 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <cstdio>
+ #include <cstring>
+ 
++#include "runtime/env.h"
+ #include "runtime/log.h"
+ 
+ namespace recomp::audio {
+@@ -139,6 +141,10 @@ bool Prime(Voice& v) {
+   return true;
+ }
+ 
++// Dev aid: <ID>_AUDIO_DUMP=<path> appends what the device plays to path
++// as raw interleaved stereo f32le at the mixer rate.
++FILE* g_dump = nullptr;
++
+ void SDLCALL AudioCallback(void* ud, SDL_AudioStream* s, int additional, int) {
+   auto* m = static_cast<Mixer*>(ud);
+   float buf[kChunk * 2];
+@@ -147,6 +153,7 @@ void SDLCALL AudioCallback(void* ud, SDL_AudioStream* s, int additional, int) {
+     int n = std::min(frames, kChunk);
+     m->Mix(buf, n);
+     SDL_PutAudioStreamData(s, buf, n * int(2 * sizeof(float)));
++    if (g_dump) std::fwrite(buf, sizeof(float), size_t(n) * 2, g_dump);
+     frames -= n;
+   }
+ }
+@@ -183,6 +190,10 @@ bool Mixer::Open(int rate) {
+     return false;
+   }
+   Init(rate);  // the device starts paused: no Mix runs yet
++  if (const char* dump = Env("AUDIO_DUMP"); dump && *dump && !g_dump) {
++    g_dump = std::fopen(dump, "ab");
++    if (!g_dump) WarnF("audio: cannot open AUDIO_DUMP %s\n", dump);
++  }
+   SDL_ResumeAudioStreamDevice(stream_);
+   WarnF("audio: %d Hz stereo on SDL driver '%s'\n", rate,
+         SDL_GetCurrentAudioDriver());
 diff --git a/src/runtime/audio/source.cpp b/src/runtime/audio/source.cpp
 index 8c5a660..7fbd677 100644
 --- a/src/runtime/audio/source.cpp

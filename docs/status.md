@@ -107,11 +107,19 @@
   macOS). Test: `tools/check_spells_save.py` (1+click and Alt+1 lower the
   mana bar, F5 writes saves/saveq).
 
+- **Music plays** (menu `stream/main.mp3`, in-game tracks). The game's
+  music player uses Miles 5.0p's MP3 ASI codec directly through the
+  HSAMPLE pipeline (`AIL_set_sample_processor`, ASISTAGE at S+0x144) and
+  reads files with winmm mmio. SwARc now provides the codec (libavcodec),
+  `RIB_find_file_provider` for ".mp3", larger sample handle blocks and
+  `mmioOpenA/Read/Write/Seek/Close`; the startup
+  `AIL_set_sample_volume(0)` warning is gone. Dev aid `<ID>_AUDIO_DUMP`
+  writes the device output. Test: `tools/check_music.py`.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
-- Two benign traces at menu/loading: `AIL_set_sample_volume: unknown sample
-  handle 00000000()` and `SuspendThread on a running thread is not supported`.
+- Benign trace at startup: `SuspendThread on a running thread is not supported`.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).
 - GDI text/fills into memory-backed surface HDCs work and current menu/options/
   difficulty/tutorial UI renders fully; GDI bitmaps/icons, clipping regions,
@@ -126,5 +134,5 @@
 - Continue the tutorial with `tools/ei_drive.sh` toward its people
   (quest "Odnalezienie ludzi"): world interaction (NPC talk, items,
   chests), inventory and character screens; turn the walkthrough into
-  `tools/check_tutorial.py` from `replay.txt`; fix the Miles
-  sample-handle-0 warning.
+  `tools/check_tutorial.py` from `replay.txt`.
+- Manual listening test: music changes (fights, locations), volume options.
