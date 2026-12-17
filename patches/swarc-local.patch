@@ -127,10 +127,10 @@ index c8e55e3..c68bf6e 100644
  add_library(recomp_d3d9 SHARED src/win32/d3d9.cpp
    src/win32/d3d9_draw.cpp src/win32/d3d9_resource.cpp
 diff --git a/platforms/win32/docs/miles.md b/platforms/win32/docs/miles.md
-index 0a35722..ab52f8c 100644
+index 0a35722..6ee3ccc 100644
 --- a/platforms/win32/docs/miles.md
 +++ b/platforms/win32/docs/miles.md
-@@ -10,11 +10,47 @@ and what they are for. The builds:
+@@ -10,11 +10,62 @@ and what they are for. The builds:
  | mss32.dll | 6.5e | 0x21100000 | 7855b8fbae917cb8449f2d4361ab61b5ecec4df0a11130d797cb0aa99b4260ea |
  | miles/msssoft.m3d | 6.5e ("Miles Fast 2D Positional Audio") | 0x22400000 | 62233bebccb6aeb97370a8499c577e2982f46924e3a1bc55c53fa1f8a2404252 |
  | Mssfast.m3d | 6.1c ("Miles Fast 2D Positional Audio") | 0x22600000 | |
@@ -174,6 +174,21 @@ index 0a35722..ab52f8c 100644
 +Ours decodes with libavcodec (audio::MakeMp3Source), reading the whole
 +input through the fetch callback at open, and returns 16-bit PCM at the
 +file's rate and channel count.
++
++AIL_decompress_ASI (Evil Islands calls it at 0x6B8DDF)
++decodes a whole compressed file into a WAV file image:
++AIL_decompress_ASI(indata, insize, ext, void** outdata, U32* outsize,
++AILLENGTHYCB cb) -> nonzero on success; the output is allocated like
++AIL_mem_alloc_lock and the caller frees it with AIL_mem_free_lock.
++The callback is AILLENGTHYCB(state, user), stdcall, returning 0 to cancel:
++state 0 = init, 1 = set property (user is a stdcall setter
++(char const* name, U32 value); the game sets "Requested bit width" 16,
++"Requested sample rate" 44100 and "Requested # of channels" 2), 3 = done.
++The game's dialogue speech lives in res\speech.res as bare MP3s, and
++this is the only way it turns them into something AIL_set_named_sample_file
++can play: with the call stubbed to 0 the loader quietly gives up and
++dialogue is silent. Ours: audio::DecodeToWavFile (libavcodec, channels
++duplicated or averaged, linear rate conversion, 16-bit output).
 +
  ## Miles 6.5e digital reverb
  Implemented by runtime/audio/digital_reverb; checked bit for bit by
@@ -2985,7 +3000,7 @@ index fe5f376..7a8ba28 100644
  }  // namespace
  }  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/mss32.cpp b/platforms/win32/src/win32/mss32.cpp
-index d09f448..2ad5144 100644
+index d09f448..dcabbf3 100644
 --- a/platforms/win32/src/win32/mss32.cpp
 +++ b/platforms/win32/src/win32/mss32.cpp
 @@ -1,4 +1,5 @@
@@ -3121,7 +3136,7 @@ index d09f448..2ad5144 100644
    return 1;
  }
  
-@@ -1901,6 +1927,409 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
+@@ -1901,6 +1927,475 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
    return 1;
  }
  
@@ -3526,7 +3541,73 @@ index d09f448..2ad5144 100644
 +}
 +
 +
-+HLE_NAMED("mss32.dll", "_AIL_decompress_ASI@24", AIL_decompress_ASI, 6) { return 0; }
++// AIL_decompress_ASI(indata, insize, ext, void** outdata, U32* outsize,
++// AILLENGTHYCB cb) -> nonzero on success: decodes compressed audio (".mp3")
++// completely into a WAV file image allocated like AIL_mem_alloc_lock (the
++// caller frees it with AIL_mem_free_lock). Evil Islands plays dialogue
++// speech this way (0x6B8DDF): speech.res holds MP3s, the game decompresses
++// each to a WAV and plays that with AIL_set_named_sample_file.
++// The callback is called with AIL_LENGTHY_INIT (0), then SET_PROPERTY (1,
++// user = the stdcall setter below, to request "Requested bit width", "Requested
++// sample rate" and "Requested # of channels"), then DONE (3). It returns 0
++// to cancel.
++struct LengthyProps { uint32_t bits = 0, rate = 0, channels = 0; };
++thread_local LengthyProps* t_lengthy = nullptr;
++
++HLE_NAMED("mss32.dll", "<AIL_lengthy_set_property>", AIL_lengthy_set_property, 2) {
++  std::string name = GStr(Arg(c, 0));
++  uint32_t value = Arg(c, 1);
++  if (!t_lengthy) return 0;
++  if (name == "Requested bit width") t_lengthy->bits = value;
++  else if (name == "Requested sample rate") t_lengthy->rate = value;
++  else if (name == "Requested # of channels") t_lengthy->channels = value;
++  else WarnF("mss32: AIL_decompress_ASI: unknown property \"%s\" = %u\n", name.c_str(), value);
++  return 1;
++}
++
++HLE_NAMED("mss32.dll", "_AIL_decompress_ASI@24", AIL_decompress_ASI, 6) {
++  uint32_t indata = Arg(c, 0), insize = Arg(c, 1), outdata = Arg(c, 3), outsize = Arg(c, 4);
++  uint32_t cb = Arg(c, 5);
++  std::string ext = Arg(c, 2) ? GStr(Arg(c, 2)) : "";
++  if (!indata || !insize || !outdata || !outsize) return 0;
++  std::string lower = ext;
++  for (char& ch : lower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
++  if (lower != ".mp3" || !(GameShipsFile("mp3dec.asi") || GameShipsFile("mssmp3.asi"))) {
++    WarnF("mss32: AIL_decompress_ASI: no ASI codec for \"%s\"\n", ext.c_str());
++    SetError("No ASI codec for " + ext);
++    return 0;
++  }
++  if (!EnsureReadable(c, indata, insize)) {
++    WarnF("mss32: AIL_decompress_ASI: unreadable input %08X+%u\n", indata, insize);
++    return 0;
++  }
++  auto bytes = std::make_shared<std::vector<uint8_t>>(GPtr(indata), GPtr(indata) + insize);
++  LengthyProps props;
++  if (cb) {
++    LengthyProps* saved = t_lengthy;
++    t_lengthy = &props;
++    bool ok = CallGuest(c, cb, {0, 0}) != 0 &&
++              CallGuest(c, cb, {1, ThunkFor("mss32.dll", "<AIL_lengthy_set_property>")}) != 0;
++    t_lengthy = saved;
++    if (!ok) return 0;
++  }
++  if (props.bits && props.bits != 16)
++    WarnF("mss32: AIL_decompress_ASI: requested %u-bit output, producing 16-bit\n", props.bits);
++  std::string err;
++  std::vector<uint8_t> wav = audio::DecodeToWavFile(bytes, int(props.rate), int(props.channels), &err);
++  if (wav.empty()) {
++    WarnF("mss32: AIL_decompress_ASI: %s\n", err.c_str());
++    SetError(err);
++    return 0;
++  }
++  uint32_t mem = HeapAllocProcess(uint32_t(wav.size()), true);
++  if (!mem) return 0;
++  std::memcpy(GPtr(mem), wav.data(), wav.size());
++  Wr32(outdata, mem);
++  Wr32(outsize, uint32_t(wav.size()));
++  if (cb) CallGuest(c, cb, {3, 0});
++  return 1;
++}
 +
  }  // namespace
  
@@ -3650,7 +3731,7 @@ index 7a3abeb..bc96a7b 100644
  
  HLE_NAMED("wsock32.dll", "#115", WSAStartup, 2) {  // WSAStartup(version, WSADATA*)
 diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
-index 4aa597a..554272d 100644
+index 4aa597a..7172a21 100644
 --- a/platforms/win32/src/win32/user32_input.cpp
 +++ b/platforms/win32/src/win32/user32_input.cpp
 @@ -8,6 +8,7 @@
@@ -3812,7 +3893,7 @@ index 4aa597a..554272d 100644
 +
 +// wvsprintfA(buf, fmt, arglist): like wsprintfA, with a pointer to the
 +// varargs instead of inline args.
-+HLE("user32.dll", wvsprintfA, kCdecl) {
++HLE("user32.dll", wvsprintfA, 3) {  // WINAPI (stdcall): 3 fixed args
 +  uint32_t out = Arg(c, 0), argp = Arg(c, 2);
 +  std::string fmt = GStr(Arg(c, 1));
 +  std::string r;
@@ -5148,7 +5229,7 @@ index 2331e6a..bb14ff1 100644
    WarnF("audio: %d Hz stereo on SDL driver '%s'\n", rate,
          SDL_GetCurrentAudioDriver());
 diff --git a/src/runtime/audio/source.cpp b/src/runtime/audio/source.cpp
-index 8c5a660..7fbd677 100644
+index 8c5a660..4a4b27c 100644
 --- a/src/runtime/audio/source.cpp
 +++ b/src/runtime/audio/source.cpp
 @@ -212,6 +212,19 @@ std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err) {
@@ -5171,11 +5252,67 @@ index 8c5a660..7fbd677 100644
    if (w.format != 1 || (w.bits != 8 && w.bits != 16) || w.channels < 1 ||
        w.channels > 2 || w.block_align != w.channels * w.bits / 8 || !w.rate) {
      *err = "unsupported WAV format " + std::to_string(w.format) + " (" +
+@@ -384,6 +397,55 @@ std::unique_ptr<Source> MakeSource(Bytes data, std::string* err) {
+   return MakeMp3Source(std::move(data), err);
+ }
+ 
++std::vector<uint8_t> DecodeToWavFile(Bytes data, int rate, int channels, std::string* err) {
++  auto src = MakeSource(std::move(data), err);
++  if (!src) return {};
++  const int sc = src->channels(), sr = src->rate();
++  std::vector<float> in;
++  {
++    std::vector<float> chunk(size_t(4096) * sc);
++    for (;;) {
++      int n = src->Read(chunk.data(), 4096);
++      in.insert(in.end(), chunk.begin(), chunk.begin() + size_t(n) * sc);
++      if (n < 4096) break;
++    }
++  }
++  const int dc = channels > 0 ? channels : sc, dr = rate > 0 ? rate : sr;
++  if (dc < 1 || dc > 2 || sc < 1 || sr < 1) {
++    if (err) *err = "unsupported channel count or rate";
++    return {};
++  }
++  const int64_t in_frames = int64_t(in.size() / size_t(sc));
++  const int64_t out_frames = in_frames * dr / sr;
++  auto sample = [&](int64_t f, int c) {
++    f = std::min(f, in_frames - 1);
++    if (dc == 1 && sc == 2) return 0.5f * (in[size_t(f) * 2] + in[size_t(f) * 2 + 1]);
++    return in[size_t(f) * sc + std::min(c, sc - 1)];
++  };
++  std::vector<uint8_t> w;
++  auto put32 = [&](uint32_t x) { for (int i = 0; i < 4; i++) w.push_back(uint8_t(x >> (8 * i))); };
++  auto put16 = [&](uint32_t x) { w.push_back(uint8_t(x)); w.push_back(uint8_t(x >> 8)); };
++  const uint32_t bytes = uint32_t(out_frames * dc * 2);
++  w.insert(w.end(), {'R', 'I', 'F', 'F'});
++  put32(36 + bytes);
++  w.insert(w.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
++  put32(16); put16(1); put16(uint32_t(dc)); put32(uint32_t(dr));
++  put32(uint32_t(dr * dc * 2)); put16(uint32_t(dc * 2)); put16(16);
++  w.insert(w.end(), {'d', 'a', 't', 'a'});
++  put32(bytes);
++  for (int64_t i = 0; i < out_frames; i++) {
++    const double pos = double(i) * sr / dr;
++    const int64_t f0 = int64_t(pos);
++    const float fr = float(pos - double(f0));
++    for (int c = 0; c < dc; c++) {
++      float v = sample(f0, c);
++      if (fr > 0) v += (sample(f0 + 1, c) - v) * fr;
++      put16(uint16_t(int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f))));
++    }
++  }
++  return w;
++}
++
+ // ---- QueueSource -------------------------------------------------------------
+ 
+ QueueSource::QueueSource(int channels, int rate) {
 diff --git a/src/runtime/audio/source.h b/src/runtime/audio/source.h
-index 4d70831..dc69851 100644
+index 4d70831..477f10e 100644
 --- a/src/runtime/audio/source.h
 +++ b/src/runtime/audio/source.h
-@@ -46,7 +46,8 @@ uint32_t RiffSize(const uint8_t* first8);
+@@ -46,13 +46,21 @@ uint32_t RiffSize(const uint8_t* first8);
  // Parses a RIFF WAVE image of `len` bytes.
  bool ParseWav(const uint8_t* p, size_t len, WavInfo* out);
  
@@ -5185,6 +5322,19 @@ index 4d70831..dc69851 100644
  std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err);
  // MPEG audio (MP3) through libavcodec.
  std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
+ // WAV if the data is RIFF, else MP3.
+ std::unique_ptr<Source> MakeSource(Bytes data, std::string* err);
+ 
++// Decodes a whole WAV or MP3 image into a 16-bit PCM RIFF WAVE file, as
++// Miles' AIL_decompress_ASI hands it to the game. `rate` and `channels`
++// are what the game asked for (0 keeps the source's); channels are
++// duplicated or averaged and the rate converted by linear interpolation.
++// Empty and *err set when the data cannot be decoded.
++std::vector<uint8_t> DecodeToWavFile(Bytes data, int rate, int channels, std::string* err);
++
+ // Headerless sample data, as Miles plays from memory: PCM (8-bit unsigned
+ // unless pcm_signed, or 16-bit little-endian) or IMA ADPCM in WAV's block
+ // layout (WAVE_FORMAT_IMA_ADPCM, `block_size` bytes per block).
 diff --git a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
 index ed0c602..70a403d 100644
 --- a/src/runtime/gfx/d3d9_device.cpp
@@ -5863,7 +6013,7 @@ index 6b469a2..9a4c46a 100644
 +  endif()
  endif()
 diff --git a/tests/audio_source_test.cpp b/tests/audio_source_test.cpp
-index 9de9a9d..3db32ee 100644
+index 9de9a9d..de15da7 100644
 --- a/tests/audio_source_test.cpp
 +++ b/tests/audio_source_test.cpp
 @@ -1,7 +1,9 @@
@@ -5889,7 +6039,7 @@ index 9de9a9d..3db32ee 100644
  using namespace recomp;
  
  namespace {
-@@ -28,9 +35,128 @@ int g_failures = 0;
+@@ -28,9 +35,199 @@ int g_failures = 0;
      }                                                                     \
    } while (0)
  
@@ -5969,7 +6119,78 @@ index 9de9a9d..3db32ee 100644
 +
  }  // namespace
  
++// A 16-bit PCM mono RIFF WAVE file with the samples v[i].
++std::vector<uint8_t> PcmWav(const std::vector<int16_t>& v, uint32_t rate) {
++  std::vector<uint8_t> w;
++  for (char x : std::string("RIFF")) w.push_back(uint8_t(x));
++  Put32(&w, 36 + uint32_t(v.size()) * 2);
++  for (char x : std::string("WAVEfmt ")) w.push_back(uint8_t(x));
++  Put32(&w, 16); Put16(&w, 1); Put16(&w, 1); Put32(&w, rate);
++  Put32(&w, rate * 2); Put16(&w, 2); Put16(&w, 16);
++  for (char x : std::string("data")) w.push_back(uint8_t(x));
++  Put32(&w, uint32_t(v.size()) * 2);
++  for (int16_t s : v) Put16(&w, uint16_t(s));
++  return w;
++}
++
++int16_t S16(const std::vector<uint8_t>& w, size_t i) {
++  return int16_t(w[44 + 2 * i] | w[45 + 2 * i] << 8);
++}
++
++// DecodeToWavFile (AIL_decompress_ASI): the format the game asks for
++// (Evil Islands: 16 bit, 44100 Hz, 2 channels) comes back as a PCM WAVE.
++void TestDecodeToWavFile() {
++  std::vector<int16_t> ramp;
++  for (int i = 0; i < 100; i++) ramp.push_back(int16_t(i * 100));
++  auto in = std::make_shared<const std::vector<uint8_t>>(PcmWav(ramp, 22050));
++  std::string err;
++  auto out = audio::DecodeToWavFile(in, 44100, 2, &err);
++  CHECK(out.size() == 44 + 200 * 4);
++  audio::WavInfo info;
++  CHECK(audio::ParseWav(out.data(), out.size(), &info));
++  CHECK(info.format == 1 && info.channels == 2 && info.rate == 44100 && info.bits == 16);
++  CHECK(info.data_len == 200 * 4);
++  if (out.size() >= 44 + 200 * 4) {
++    for (int i = 0; i < 99; i++) {  // sample 2i is source i, 2i+1 the midpoint
++      CHECK(S16(out, size_t(2 * i) * 2) == ramp[i] && S16(out, size_t(2 * i) * 2 + 1) == ramp[i]);
++      CHECK(std::abs(S16(out, size_t(2 * i + 1) * 2) - (ramp[i] + ramp[i + 1]) / 2) <= 1);
++    }
++  }
++  // 0 keeps the source's format.
++  auto same = audio::DecodeToWavFile(in, 0, 0, &err);
++  CHECK(same.size() == 44 + 200);
++  CHECK(S16(same, 7) == ramp[7]);
++  // Garbage is an error, not a silent empty sound.
++  auto bad = audio::DecodeToWavFile(
++      std::make_shared<const std::vector<uint8_t>>(std::vector<uint8_t>(64, 0x5A)), 44100, 2, &err);
++  CHECK(bad.empty() && !err.empty());
++
++  // MP3: 40 frames of MPEG-1 Layer III, 128 kbit/s, 44100 Hz, zeros
++  // (header FF FB 90 00, 417 bytes) decode to silence, mono or stereo.
++  for (uint8_t mode : {uint8_t(0x00), uint8_t(0xC0)}) {
++    std::vector<uint8_t> mp3;
++    for (int f = 0; f < 40; f++) {
++      mp3.insert(mp3.end(), {0xFF, 0xFB, 0x90, mode});
++      mp3.resize(mp3.size() + 413, 0);
++    }
++    auto m = audio::DecodeToWavFile(std::make_shared<const std::vector<uint8_t>>(mp3), 22050, 2, &err);
++    CHECK(!m.empty());
++    if (m.empty()) {
++      std::fprintf(stderr, "mp3: %s\n", err.c_str());
++      continue;
++    }
++    CHECK(audio::ParseWav(m.data(), m.size(), &info));
++    CHECK(info.channels == 2 && info.rate == 22050);
++    // About 1152 frames per MP3 frame at 44100, half that at 22050.
++    CHECK(info.data_len / 4 > 36 * 576 && info.data_len / 4 <= 40 * 576);
++    bool silent = true;
++    for (size_t i = 0; i < info.data_len / 2; i++) silent &= S16(m, i) == 0;
++    CHECK(silent);
++  }
++}
++
  int main() {
++  TestDecodeToWavFile();
 +  // IMA ADPCM WAV files against libavcodec.
 +  for (int ch = 1; ch <= 2; ch++)
 +    for (uint32_t block_align : {256u * uint32_t(ch), 512u * uint32_t(ch), 36u * uint32_t(ch)}) {

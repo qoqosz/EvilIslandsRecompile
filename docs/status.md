@@ -116,6 +116,17 @@
   `AIL_set_sample_volume(0)` warning is gone. Dev aid `<ID>_AUDIO_DUMP`
   writes the device output. Test: `tools/check_music.py`.
 
+- **Dialogue speech was silent**: `AIL_decompress_ASI` was a stub returning 0.
+  `res\speech.res` holds bare MP3s; the game's sound loader (0x6B8DDF)
+  decompresses each through `AIL_decompress_ASI(data, size, ".mp3", &out,
+  &outsize, cb)` into a WAV image (callback requests 16 bit / 44100 Hz /
+  2 channels) and plays that with `AIL_set_named_sample_file`; on 0 it
+  gives up without a message. SwARc now implements it
+  (`audio::DecodeToWavFile`, test in `audio_source_test`). Not yet heard in
+  the village itself: reaching an NPC by scripted input was blocked by an
+  ogre that kills the hero on the way; the real speech.res MP3 data decodes
+  to audible PCM through the new path.
+
 - Window size: `GameConfig::window_scale` (SwARc) sizes host windows in
   points per game pixel; the game sets 1.0, so the 800x600 game is an
   800x600-point window on any display (1600x1200 pixels on Retina, scaled
