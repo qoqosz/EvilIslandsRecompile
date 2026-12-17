@@ -138,7 +138,7 @@ index 907ecda..c032ef0 100644
  // rate; the timing statistics are zero.
  HLE_NAMED("binkw32.dll", "_BinkGetRealtime@12", BinkGetRealtime, 3) {
 diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
-index ba9ae15..b6fd736 100644
+index ba9ae15..0cd4005 100644
 --- a/platforms/win32/src/win32/d3d7.cpp
 +++ b/platforms/win32/src/win32/d3d7.cpp
 @@ -10,9 +10,12 @@
@@ -204,18 +204,23 @@ index ba9ae15..b6fd736 100644
  // ---- IDirect3D7 -------------------------------------------------------------------
  
  HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
-@@ -320,6 +352,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -320,9 +352,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
      d3d = d->d3d;
      std::memcpy(textures, d->textures, sizeof textures);
    }
-+  if (auto* dev = com::As<Device>(self)) {
-+    for (auto& [h, sb] : dev->state_blocks) ReleaseStateBlockTextures(sb);
-+    dev->state_blocks.clear();
-+  }
++  // State blocks belong to the device: they outlive any Release but the
++  // last (applications delete theirs after releasing extra references).
++  // Taken out first, as the final Release destroys the device.
++  decltype(Device::state_blocks) blocks;
++  if (auto* dev = com::As<Device>(self)) blocks = dev->state_blocks;
    uint32_t left = com::Release(self);
    if (!left) {
      // The last reference: what the device held goes with it.
-@@ -416,6 +452,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
++    for (auto& [h, sb] : blocks) ReleaseStateBlockTextures(sb);
+     for (uint32_t t : textures)
+       if (t) com::Release(t);
+     if (surf) com::Release(surf);
+@@ -416,6 +454,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTransform", D3DD7_SetTransform, 3) {
    Device* d = Dev(c);
    const guest::D3DMATRIX& m = *G<guest::D3DMATRIX>(Arg(c, 2));
@@ -223,7 +228,7 @@ index ba9ae15..b6fd736 100644
    d->transforms[Arg(c, 1)] = m;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &m, 64);
    return D3D_OK;
-@@ -439,6 +476,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -439,6 +478,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
    for (int i = 0; i < 4; i++)
      for (int j = 0; j < 4; j++)
        for (int k = 0; k < 4; k++) r.m[i][j] += b.m[i][k] * a.m[k][j];
@@ -231,7 +236,7 @@ index ba9ae15..b6fd736 100644
    d->transforms[Arg(c, 1)] = r;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &r, 64);
    return D3D_OK;
-@@ -446,6 +484,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -446,6 +486,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetViewport", D3DD7_SetViewport, 2) {
    Device* d = Dev(c);
@@ -239,7 +244,7 @@ index ba9ae15..b6fd736 100644
    d->viewport = *G<guest::D3DVIEWPORT7>(Arg(c, 1));
    const auto& v = d->viewport;
    d->ff.viewport = {v.dwX, v.dwY, v.dwWidth, v.dwHeight, v.dvMinZ, v.dvMaxZ};
-@@ -459,6 +498,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
+@@ -459,6 +500,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetMaterial", D3DD7_SetMaterial, 2) {
    Device* d = Dev(c);
@@ -247,7 +252,7 @@ index ba9ae15..b6fd736 100644
    d->material = *G<guest::D3DMATERIAL7>(Arg(c, 1));
    static_assert(sizeof d->ff.material == sizeof d->material);
    std::memcpy(&d->ff.material, &d->material, sizeof d->material);
-@@ -491,9 +531,101 @@ void SyncLights(Device& d) {
+@@ -491,9 +533,101 @@ void SyncLights(Device& d) {
    }
  }
  
@@ -349,7 +354,7 @@ index ba9ae15..b6fd736 100644
    d->lights[Arg(c, 1)] = l;
    SyncLights(*d);
    return D3D_OK;
-@@ -509,6 +641,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
+@@ -509,6 +643,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::LightEnable", D3DD7_LightEnable, 3) {
    Device* d = Dev(c);
@@ -357,7 +362,7 @@ index ba9ae15..b6fd736 100644
    d->light_on[Arg(c, 1)] = Arg(c, 2) != 0;
    SyncLights(*d);
    return D3D_OK;
-@@ -524,6 +657,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
+@@ -524,6 +659,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
    Device* d = Dev(c);
    uint32_t s = Arg(c, 1), v = Arg(c, 2);
    if (s >= 256) return D3D_OK;
@@ -365,7 +370,7 @@ index ba9ae15..b6fd736 100644
    d->ff.rs[s] = v;
    return D3D_OK;
  }
-@@ -539,6 +673,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
+@@ -539,6 +675,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
    Device* d = Dev(c);
    uint32_t st = Arg(c, 1), type = Arg(c, 2), v = Arg(c, 3);
    if (st >= 8 || type >= 33) return D3D_OK;
@@ -376,7 +381,7 @@ index ba9ae15..b6fd736 100644
    d->ff.tss[st][type] = v;
    // D3DTSS_ADDRESS sets the addressing of both u and v.
    if (type == 12) d->ff.tss[st][13] = d->ff.tss[st][14] = v;
-@@ -558,6 +696,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
+@@ -558,6 +698,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
    if (st >= 8) return D3DERR_INVALIDCALL;
    Surface* s = surf ? com::As<Surface>(surf) : nullptr;
    if (surf && !s) return D3DERR_INVALIDCALL;
@@ -384,7 +389,7 @@ index ba9ae15..b6fd736 100644
    if (surf) com::AddRef(surf);
    if (d->textures[st]) com::Release(d->textures[st]);
    d->textures[st] = surf;
-@@ -574,6 +713,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
+@@ -574,6 +715,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
    return D3D_OK;
  }
  
@@ -457,7 +462,7 @@ index ba9ae15..b6fd736 100644
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
    Wr32(Arg(c, 1), 1);
    return D3D_OK;
-@@ -583,6 +788,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
+@@ -583,6 +790,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
    Device* d = Dev(c);
    uint32_t i = Arg(c, 1);
    if (i >= 32) return D3DERR_INVALIDCALL;
@@ -2956,11 +2961,31 @@ index d09f448..2ad5144 100644
  }  // namespace
  
  bool MilesDriverOpen() {
+diff --git a/platforms/win32/src/win32/process.cpp b/platforms/win32/src/win32/process.cpp
+index 78e8890..9c71a84 100644
+--- a/platforms/win32/src/win32/process.cpp
++++ b/platforms/win32/src/win32/process.cpp
+@@ -8,6 +8,7 @@
+ #include <mutex>
+ #include <set>
+ 
++#include "runtime/gfx/present.h"
+ #include "runtime/log.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+@@ -179,6 +180,7 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+   g_win32 = new Win32Process;
+   Win32Process& w = *g_win32;
+   w.game = game;
++  gfx::SetFrameLimit(game.max_fps);
+   Process& p = StartProcess(game, game_dir, PeImage::IsX64File(exe_path));
+   p.thread_init = InitTeb;
+   p.thread_exit = FinishThread;
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
-index b95bb79..e6276df 100644
+index b95bb79..bcd8268 100644
 --- a/platforms/win32/src/win32/process.h
 +++ b/platforms/win32/src/win32/process.h
-@@ -53,6 +53,14 @@ struct GameConfig : recomp::GameConfig {
+@@ -53,6 +53,22 @@ struct GameConfig : recomp::GameConfig {
    };
    Fullscreen fullscreen = Fullscreen::Desktop;
  
@@ -2971,6 +2996,14 @@ index b95bb79..e6276df 100644
 +  // <ID>_WINDOW_SCALE=<factor> overrides it; automated runs
 +  // (<ID>_BACKGROUND) default to 0.
 +  float window_scale = 0;
++
++  // Optional: the host caption of the game's windows (UTF-8), for games
++  // that leave theirs empty. The game still reads back its own titles.
++  std::string window_title;
++
++  // Frame-rate cap of the game's presents (gfx::SetFrameLimit); 0: none.
++  // <ID>_MAX_FPS overrides it.
++  double max_fps = 0;
 +
    // Video memory DirectDraw reports, in MB. Games pick detail settings
    // from it; a game's best profile may need more than the default.
@@ -3162,7 +3195,7 @@ index 4aa597a..23fd465 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..9da2e59 100644
+index d72bda4..afa7a3d 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,6 +26,7 @@
@@ -3203,10 +3236,16 @@ index d72bda4..9da2e59 100644
    Wr32(va + 0, m.hwnd);
    Wr32(va + 4, m.msg);
    Wr32(va + 8, m.wparam);
-@@ -664,11 +678,29 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+@@ -664,11 +678,35 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
    return f;
  }
  
++// The host caption of a window whose game title is `ansi`:
++// GameConfig::window_title when set (the game still sees its own title).
++std::string HostTitle(const std::string& ansi) {
++  return Game().window_title.empty() ? win32::AnsiToUtf8(ansi) : Game().window_title;
++}
++
 +// GameConfig::window_scale, or <ID>_WINDOW_SCALE. Automated runs
 +// (<ID>_BACKGROUND) default to 0, as they default to a window: their
 +// scripted pointer positions are in host window points.
@@ -3234,7 +3273,7 @@ index d72bda4..9da2e59 100644
    float d = sdl ? SDL_GetWindowPixelDensity(sdl) : g_desktop_density;
    if (!(d > 0)) d = 1;
    return std::max(int(std::lround(float(px) / d)), 1);
-@@ -858,20 +890,124 @@ void InjectTestFocus() {
+@@ -858,20 +896,124 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -3363,7 +3402,7 @@ index d72bda4..9da2e59 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +1018,36 @@ void InjectTestInput() {
+@@ -882,82 +1024,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -3470,7 +3509,7 @@ index d72bda4..9da2e59 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1058,11 @@ void InjectTestInput() {
+@@ -968,6 +1064,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -3482,7 +3521,7 @@ index d72bda4..9da2e59 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1086,6 +1181,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1187,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -3505,7 +3544,7 @@ index d72bda4..9da2e59 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1209,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1215,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -3513,7 +3552,7 @@ index d72bda4..9da2e59 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1263,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1269,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -3530,7 +3569,7 @@ index d72bda4..9da2e59 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1336,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1342,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -3539,7 +3578,16 @@ index d72bda4..9da2e59 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1326,6 +1448,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1253,7 +1381,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+     EnsureSdlVideo();
+     int cw, ch;
+     ClientSize(win, &cw, &ch);
+-    win.sdl = SDL_CreateWindow(AnsiToUtf8(win.title).c_str(), ToPoints(nullptr, cw), ToPoints(nullptr, ch),
++    win.sdl = SDL_CreateWindow(HostTitle(win.title).c_str(), ToPoints(nullptr, cw), ToPoints(nullptr, ch),
+                                SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                    gfx::ChosenWindowFlags());
+     if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
+@@ -1326,6 +1454,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -3547,7 +3595,7 @@ index d72bda4..9da2e59 100644
    return 1;
  }
  
-@@ -1583,7 +1706,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1712,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -3556,7 +3604,16 @@ index d72bda4..9da2e59 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1734,6 +1857,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1605,7 +1734,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+     w->title = t;
+     s = w->sdl;
+   }
+-  if (s) SDL_SetWindowTitle(s, AnsiToUtf8(t).c_str());
++  if (s) SDL_SetWindowTitle(s, HostTitle(t).c_str());
+   return 1;
+ }
+ 
+@@ -1734,6 +1863,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -3569,7 +3626,7 @@ index d72bda4..9da2e59 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2262,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2268,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -3583,7 +3640,7 @@ index d72bda4..9da2e59 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2423,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2429,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -3608,7 +3665,7 @@ index d72bda4..9da2e59 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2448,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2454,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -4129,10 +4186,14 @@ index 4d70831..dc69851 100644
  // MPEG audio (MP3) through libavcodec.
  std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
 diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
-index 7506145..4ed63a8 100644
+index 7506145..5a36e87 100644
 --- a/src/runtime/gfx/present.cpp
 +++ b/src/runtime/gfx/present.cpp
-@@ -6,6 +6,8 @@
+@@ -3,9 +3,12 @@
+ #include "runtime/gfx/present.h"
+ 
+ #include <algorithm>
++#include <atomic>
  #include <cstdio>
  #include <cstdlib>
  #include <cstring>
@@ -4141,11 +4202,46 @@ index 7506145..4ed63a8 100644
  #include <vector>
  
  #include "runtime/env.h"
-@@ -13,6 +15,28 @@
+@@ -13,6 +16,65 @@
  
  namespace recomp::gfx {
  
 +namespace {
++
++std::atomic<double> g_frame_limit{0};
++
++double FrameLimit() {
++  static const double env = [] {
++    const char* e = Env("MAX_FPS");
++    if (!e || !*e) return -1.0;
++    char* end = nullptr;
++    double v = std::strtod(e, &end);
++    if (end == e || *end || !(v >= 0)) FatalF("MAX_FPS=%s: expected a frame rate (0: no cap)", e);
++    return v;
++  }();
++  return env >= 0 ? env : g_frame_limit.load();
++}
++
++// Sleeps until the next frame start on a grid of exact periods, so
++// wake-up latency does not add up; a frame more than a period late moves
++// the grid instead of being followed by a burst.
++void PaceFrame() {
++  static Uint64 next = 0, period = 0;
++  const double fps = FrameLimit();
++  if (!(fps > 0)) {
++    next = 0;
++    return;
++  }
++  const Uint64 p = Uint64(1e9 / fps + 0.5);
++  Uint64 now = SDL_GetTicksNS();
++  if (!next || p != period || now > next + p) {
++    period = p;
++    next = now + p;
++    return;
++  }
++  if (now < next) SDL_DelayPrecise(next - now);
++  next += p;
++}
 +
 +std::mutex g_shot_mu;
 +std::string g_shot_path;  // pending RequestShot, empty if none
@@ -4162,6 +4258,8 @@ index 7506145..4ed63a8 100644
 +
 +}  // namespace
 +
++void SetFrameLimit(double fps) { g_frame_limit = fps; }
++
 +void RequestShot(const std::string& path) {
 +  std::lock_guard<std::mutex> l(g_shot_mu);
 +  g_shot_path = path;
@@ -4170,7 +4268,7 @@ index 7506145..4ed63a8 100644
  // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
  // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
  // directory).
-@@ -28,18 +52,17 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -28,18 +90,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
    static int frame = 0;
    frame++;
    if (every > 0 && frame >= from && frame % every == 0) {
@@ -4193,14 +4291,15 @@ index 7506145..4ed63a8 100644
 +    requested.swap(g_shot_path);
    }
 +  if (!requested.empty()) SaveFrame(dev, w, h, requested.c_str());
++  PaceFrame();
    dev.Present();
    // <ID>_HITCH=ms: report frames that took longer than that.
    static const double hitch_ms = [] {
 diff --git a/src/runtime/gfx/present.h b/src/runtime/gfx/present.h
-index 21b7d41..35a25e6 100644
+index 21b7d41..e60ffb8 100644
 --- a/src/runtime/gfx/present.h
 +++ b/src/runtime/gfx/present.h
-@@ -10,12 +10,16 @@
+@@ -10,12 +10,21 @@
  
  #include <cstdint>
  #include <memory>
@@ -4211,6 +4310,11 @@ index 21b7d41..35a25e6 100644
  namespace recomp::gfx {
  
  void PresentWithDevAids(Device& dev, int w, int h);
++// Caps the rate of PresentWithDevAids (frames per second; <= 0: no cap,
++// the default). <ID>_MAX_FPS=<fps> overrides it (0: no cap). Presents
++// without vsync never block, so without a cap a game whose loop is not
++// paced renders as fast as the host allows.
++void SetFrameLimit(double fps);
 +// Dev aid for scripted test input: saves the next presented frame as
 +// `path` (BMP). Thread-safe; a later request before that frame replaces it.
 +void RequestShot(const std::string& path);

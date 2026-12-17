@@ -131,10 +131,25 @@
   (between missions, per the game's own help text); in-zone HUD tooltips,
   quest screen, minimap and info panels work.
 
+- Clean exit: the menu's exit used to show "Can't delete state block 1.
+  (0x0010F49C) Unrecognized error value." and quit with -1. The game
+  releases an extra IDirect3DDevice7 reference and then deletes its state
+  blocks; SwARc's Release dropped all state blocks on every Release, not
+  just the last. Fixed; `tools/check_exit.py` clicks Exit and requires
+  ExitProcess(0) with no message box.
+- Window title "Evil Islands" (`GameConfig::window_title`; the game
+  creates its window untitled, and still reads back its own empty title).
+- Frame cap: `GameConfig::max_fps = 60` (SwARc `gfx::SetFrameLimit`, in
+  the shared present path; `EVILISLANDS_MAX_FPS=<fps>`, 0 = none). On the
+  dev machine the game reaches only ~41 fps (menu and tutorial, -O2), so
+  the cap is not reached yet; `check_exit.py` verifies it at 25 fps.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.
+- Performance: ~41 fps in the menu and tutorial with or without the cap;
+  profile before the content sweep.
 - SwARc ctest `pacing` (and once `write_watch`) can fail under heavy CPU
   load right after a build; they pass when rerun.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).

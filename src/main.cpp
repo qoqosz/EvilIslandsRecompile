@@ -56,6 +56,8 @@ int main(int argc, char** argv) {
   game.fullscreen = recomp::win32::GameConfig::Fullscreen::Window;
   // 800x600 points on any display (a 1600x1200-pixel window on Retina).
   game.window_scale = 1.0f;
+  game.window_title = "Evil Islands";  // the game leaves its window untitled
+  game.max_fps = 60;
 
   for (const char* key : {"CD-ROM PATH", "RESOURCES PATH", "WORK PATH", "SUPPORT PATH"}) {
     std::string value = game.guest_dir + "\\";
