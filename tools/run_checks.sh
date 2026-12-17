@@ -29,7 +29,7 @@ run python3 tools/check_hle.py
 run "$PY" tools/eisave/check_formats.py
 if [ "$GAME" = 1 ]; then
   for c in check_exit check_music check_cursor check_gdi_text check_scene_render \
-           check_hero_move check_spells_save; do
+           check_hero_move check_spells_save check_camera_volume; do
     run "$PY" "tools/$c.py"
   done
 fi
