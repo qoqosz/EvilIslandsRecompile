@@ -20,6 +20,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 D="${EI_DRIVE_DIR:-${TMPDIR:-/tmp}/ei_drive}"
 IN="$D/input.txt"
 PIDF="$D/pid"
+BUILD="${EI_BUILD_DIR:-$ROOT/build}"
+[ "${BUILD#/}" = "$BUILD" ] && BUILD="$ROOT/$BUILD"
 
 case "${1:-}" in
 start)
@@ -32,7 +34,7 @@ start)
   rm -rf "$D"
   mkdir -p "$D/shots"
   if [ -n "${2:-}" ]; then cp "$2" "$IN"; else : > "$IN"; fi
-  cd "$ROOT/build" || exit 1
+  cd "$BUILD" || exit 1
   EVILISLANDS_BACKGROUND=1 EVILISLANDS_TEST_INPUT="$IN" EVILISLANDS_TEST_INPUT_FOLLOW=1 \
     EVILISLANDS_SHOT_DIR="$D/shots" nohup ./evilislands ../original > "$D/log.txt" 2>&1 &
   echo $! > "$PIDF"

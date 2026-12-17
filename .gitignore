@@ -2,6 +2,7 @@ original/
 generated/
 .venv/
 build/
+build-rel/
 *.o
 *.a
 *.dylib

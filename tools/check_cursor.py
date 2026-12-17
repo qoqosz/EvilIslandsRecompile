@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
 
 
 def cursor_box(path, window):
@@ -39,8 +40,8 @@ def main():
                    EVILISLANDS_SHOT_FROM="1", EVILISLANDS_SHOT_DIR=td,
                    EVILISLANDS_TEST_INPUT=inp)
         try:
-            subprocess.run([os.path.join(ROOT, "build", "evilislands"),
-                            os.path.join(ROOT, "original")], cwd=os.path.join(ROOT, "build"),
+            subprocess.run([os.path.join(BUILD, "evilislands"),
+                            os.path.join(ROOT, "original")], cwd=BUILD,
                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=6, check=False)
         except subprocess.TimeoutExpired:

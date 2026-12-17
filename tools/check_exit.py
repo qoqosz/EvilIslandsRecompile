@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
 
 
 def main():
@@ -32,9 +33,9 @@ def main():
                    EVILISLANDS_BACKGROUND="1", EVILISLANDS_TEST_INPUT=script,
                    EVILISLANDS_MAX_FPS="25", EVILISLANDS_FPS_REPORT="3")
         try:
-            r = subprocess.run([os.path.join(ROOT, "build", "evilislands"),
+            r = subprocess.run([os.path.join(BUILD, "evilislands"),
                                 os.path.join(ROOT, "original")],
-                               cwd=os.path.join(ROOT, "build"), env=env,
+                               cwd=BUILD, env=env,
                                capture_output=True, text=True, errors="replace",
                                timeout=30, check=False)
             log = r.stdout + r.stderr

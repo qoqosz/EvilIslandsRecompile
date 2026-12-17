@@ -140,16 +140,25 @@
 - Window title "Evil Islands" (`GameConfig::window_title`; the game
   creates its window untitled, and still reads back its own empty title).
 - Frame cap: `GameConfig::max_fps = 60` (SwARc `gfx::SetFrameLimit`, in
-  the shared present path; `EVILISLANDS_MAX_FPS=<fps>`, 0 = none). On the
-  dev machine the game reaches only ~41 fps (menu and tutorial, -O2), so
-  the cap is not reached yet; `check_exit.py` verifies it at 25 fps.
+  the shared present path; `EVILISLANDS_MAX_FPS=<fps>`, 0 = none).
+  `check_exit.py` verifies it at 25 fps.
+- Performance: `build/` (no build type) runs ~42 fps in the menu and
+  tutorial; `build-rel/` (`-DCMAKE_BUILD_TYPE=RelWithDebInfo`) holds a
+  steady 60 fps (median 16.7 ms, display-limited). The difference is that
+  SwARc gives `-O2` to lifted code/x87/coremath/some gfx but everything
+  else (dispatcher, Win32/d3d7 HLE, most of `gpu_device.cpp`) was `-O0`.
+  Optimised profile (main thread): ~64% lifted game code, ~18% x87 +
+  SoftFloat TLS (`StoreIntValue` FIST/FISTP), ~6% GPU in-flight throttle.
+- `tools/run_checks.sh [--build-rel] [--no-game]` runs all regression
+  checks (instant: `test_mmx.py`, `check_hle.py`, `eisave/check_formats.py`;
+  game: `check_exit`, `check_music`, `check_cursor`, `check_gdi_text`,
+  `check_scene_render`, `check_hero_move`, `check_spells_save`). The build
+  dir is selected with `EI_BUILD_DIR` (default `build`).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.
-- Performance: ~41 fps in the menu and tutorial with or without the cap;
-  profile before the content sweep.
 - SwARc ctest `pacing` (and once `write_watch`) can fail under heavy CPU
   load right after a build; they pass when rerun.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).

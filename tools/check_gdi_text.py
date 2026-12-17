@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
 
 
 def bright_pixels(path, box):
@@ -61,9 +62,9 @@ def main():
                    EVILISLANDS_SHOT_EVERY="15", EVILISLANDS_SHOT_FROM="1",
                    EVILISLANDS_SHOT_DIR=shots, EVILISLANDS_TEST_INPUT=inp)
         try:
-            subprocess.run([os.path.join(ROOT, "build", "evilislands"),
+            subprocess.run([os.path.join(BUILD, "evilislands"),
                             os.path.join(ROOT, "original")],
-                           cwd=os.path.join(ROOT, "build"), env=env,
+                           cwd=BUILD, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=8, check=False)
         except subprocess.TimeoutExpired:

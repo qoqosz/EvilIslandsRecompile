@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
 RATE = 44100
 WIN = RATE // 20
 
@@ -47,9 +48,9 @@ def main():
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
                    EVILISLANDS_BACKGROUND="1", EVILISLANDS_AUDIO_DUMP=dump)
         try:
-            subprocess.run([os.path.join(ROOT, "build", "evilislands"),
+            subprocess.run([os.path.join(BUILD, "evilislands"),
                             os.path.join(ROOT, "original")],
-                           cwd=os.path.join(ROOT, "build"), env=env,
+                           cwd=BUILD, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=14, check=False)
         except subprocess.TimeoutExpired:
