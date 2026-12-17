@@ -1,0 +1,12 @@
+# menu -> NOWA GRA, difficulty OK, close tutorial page; text window stays open
+2.0 pointer 205 97
+2.2 click left 0.6
+3.5 pointer 150 215
+3.7 click left 0.6
+9.5 pointer 199 238
+9.7 click left 0.8
+# walk down the path south of the ruins
+20.0 pointer 215 230
+20.1 click left 0.3
+30.0 pointer 215 250
+30.1 click left 0.3

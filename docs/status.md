@@ -76,6 +76,23 @@
   ~0.36 vs ~0.003 before clicks; pre-fix ~0.002). Scripted input lives in
   `tests/input/tutorial_move.txt`.
 
+- **Tutorial island, first stretch, plays**: hero wakes, intro voice line,
+  quest "Odnalezienie ludzi" / objective "Opuść ruiny", tutorial pages
+  (camera, quests, game speed, combat, trophies, healing) open and close
+  (H or the V/arrow buttons); camera pan (arrows), zoom (PgUp/PgDn), follow
+  (Home), rotation (right-drag, Ctrl+arrows); first fight with a wolf cub
+  (sword cursor, damage numbers), looting the corpse ("Pazury szczenięcia
+  wilka"), casting Leczenie on the hero (HP 35->39, mana 51->36).
+- Fixed GDI state on window/memory DCs: SelectObject/SetTextColor/SetBkColor/
+  SetBkMode only tracked surface DCs, so GetTextExtentPoint32 on the window
+  DC (used by the game to lay out dialogue words) measured with a 16px
+  default font -> wide gaps between words. Every DC now has state; window
+  DCs reset on ReleaseDC/EndPaint/DeleteDC.
+- Dev aids: `<ID>_TEST_INPUT_FOLLOW=1` keeps reading the TEST_INPUT file
+  (lines "+d cmd" are relative to when read), `shot <name>` saves the next
+  frame, key names accept `_` for spaces (`Left_Ctrl`).
+  `tools/ei_drive.sh start|cmd|shot|stop` drives the game interactively.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
@@ -92,6 +109,7 @@
 ## Next step
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
-- Continue the tutorial: dialogue advance, world interaction, inventory/map
-  panels; check the next unimplemented imports (advapi32/comctl32/shell32/
+- Continue the tutorial past the healing pages (magic 2-4/4) with
+  `tools/ei_drive.sh`: reach "people" (the quest), world interaction,
+  inventory/map panels; turn the walkthrough into `tools/check_tutorial.py`; check the next unimplemented imports (advapi32/comctl32/shell32/
   gdi32 etc.), verify save/load, and fix the Miles sample-handle-0 warning.

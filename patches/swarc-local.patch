@@ -1034,7 +1034,7 @@ index 0000000..4ac2dfa
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..edab608 100644
+index 1a1132e..3263111 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
 @@ -1,14 +1,28 @@
@@ -1070,7 +1070,7 @@ index 1a1132e..edab608 100644
  
  namespace recomp::hle {
  namespace {
-@@ -16,21 +30,475 @@ namespace {
+@@ -16,21 +30,489 @@ namespace {
  std::atomic<uint32_t> g_next_gdi{0x00E00010};
  uint32_t NewGdi() { return g_next_gdi += 0x10; }
  
@@ -1104,6 +1104,14 @@ index 1a1132e..edab608 100644
 +std::unordered_map<uint32_t, GdiFont> g_fonts;
 +std::unordered_map<uint32_t, SurfaceDC> g_dcs;
 +std::atomic<uint32_t> g_next_dc{0x00D10000};
++
++constexpr uint32_t kStockSystemFont = 0x00E00000u | 13;  // GetStockObject(SYSTEM_FONT)
++
++// The state of any DC. Window, screen and memory DCs get an entry with no
++// surface memory (mem 0): nothing is drawn into them, but what is selected
++// into them still applies, e.g. to GetTextExtentPoint32, which games use on
++// a window DC to lay out text they then draw on a surface DC.
++SurfaceDC& DcState(uint32_t hdc) { return g_dcs[hdc]; }
 +
 +uint32_t ColorRefToArgb(uint32_t cr) {
 +  return 0xFF000000u | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF);
@@ -1463,6 +1471,12 @@ index 1a1132e..edab608 100644
 +  g_dcs.erase(hdc);
 +}
 +
++void GdiResetDC(uint32_t hdc) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(hdc);
++  if (it != g_dcs.end() && !it->second.mem) g_dcs.erase(it);
++}
++
  // Stock objects get fixed handles so repeated GetStockObject calls agree.
  HLE("gdi32.dll", GetStockObject, 1) { return 0x00E00000u | (Arg(c, 0) & 0xFF); }
 -HLE("gdi32.dll", CreateFontA, 14) { return NewGdi(); }
@@ -1505,21 +1519,25 @@ index 1a1132e..edab608 100644
  HLE("gdi32.dll", CreateCompatibleDC, 1) { return NewGdi(); }
  HLE("gdi32.dll", CreateCompatibleBitmap, 3) { return NewGdi(); }
 -HLE("gdi32.dll", DeleteObject, 1) { return 1; }
+-HLE("gdi32.dll", DeleteDC, 1) { return 1; }
+-HLE("gdi32.dll", SelectObject, 2) { return 0x00E00000u; }
 +HLE("gdi32.dll", DeleteObject, 1) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
 +  g_fonts.erase(Arg(c, 0));
 +  return 1;
 +}
- HLE("gdi32.dll", DeleteDC, 1) { return 1; }
--HLE("gdi32.dll", SelectObject, 2) { return 0x00E00000u; }
++HLE("gdi32.dll", DeleteDC, 1) {
++  GdiResetDC(Arg(c, 0));
++  return 1;
++}
 +HLE("gdi32.dll", SelectObject, 2) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
 +  uint32_t hdc = Arg(c, 0), obj = Arg(c, 1);
-+  auto it = g_dcs.find(hdc);
-+  if (it == g_dcs.end()) return 0x00E00000u;
-+  uint32_t old = it->second.font;
-+  if (g_fonts.count(obj)) it->second.font = obj;
-+  else if (obj == 0 || (obj & 0xFFFFFF00u) == 0x00E00000u) it->second.font = obj;
++  SurfaceDC& dc = DcState(hdc);
++  // A fresh DC holds the stock SYSTEM_FONT.
++  uint32_t old = dc.font ? dc.font : kStockSystemFont;
++  if (g_fonts.count(obj)) dc.font = obj;
++  else if (obj == 0 || (obj & 0xFFFFFF00u) == 0x00E00000u) dc.font = obj;
 +  return old;
 +}
  
@@ -1528,32 +1546,29 @@ index 1a1132e..edab608 100644
 -HLE("gdi32.dll", SetBkColor, 2) { return 0xFFFFFF; }
 +HLE("gdi32.dll", SetBkMode, 2) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
-+  auto it = g_dcs.find(Arg(c, 0));
-+  if (it == g_dcs.end()) return 2;
-+  int old = it->second.bk_mode;
-+  it->second.bk_mode = int(Arg(c, 1));
++  SurfaceDC& dc = DcState(Arg(c, 0));
++  int old = dc.bk_mode;
++  dc.bk_mode = int(Arg(c, 1));
 +  return uint32_t(old);
 +}
 +HLE("gdi32.dll", SetTextColor, 2) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
-+  auto it = g_dcs.find(Arg(c, 0));
-+  if (it == g_dcs.end()) return 0;
-+  uint32_t old = it->second.text_color;
-+  it->second.text_color = Arg(c, 1);
++  SurfaceDC& dc = DcState(Arg(c, 0));
++  uint32_t old = dc.text_color;
++  dc.text_color = Arg(c, 1);
 +  return old;
 +}
 +HLE("gdi32.dll", SetBkColor, 2) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
-+  auto it = g_dcs.find(Arg(c, 0));
-+  if (it == g_dcs.end()) return 0xFFFFFF;
-+  uint32_t old = it->second.bk_color;
-+  it->second.bk_color = Arg(c, 1);
++  SurfaceDC& dc = DcState(Arg(c, 0));
++  uint32_t old = dc.bk_color;
++  dc.bk_color = Arg(c, 1);
 +  return old;
 +}
  
  HLE("gdi32.dll", GetDeviceCaps, 2) {
    switch (Arg(c, 1)) {
-@@ -77,7 +545,31 @@ HLE("gdi32.dll", GetCharWidthA, 4) {
+@@ -77,7 +559,31 @@ HLE("gdi32.dll", GetCharWidthA, 4) {
  }
  
  HLE("gdi32.dll", TextOutW, 5) { return 1; }
@@ -1586,7 +1601,7 @@ index 1a1132e..edab608 100644
  HLE("gdi32.dll", GetPixel, 3) { return 0; }
  HLE("gdi32.dll", DPtoLP, 3) { return 1; }
  
-@@ -86,5 +578,183 @@ HLE("gdi32.dll", GetDIBits, 7) {
+@@ -86,5 +592,183 @@ HLE("gdi32.dll", GetDIBits, 7) {
    return 0;
  }
  
@@ -1773,10 +1788,10 @@ index 1a1132e..edab608 100644
  }  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi32_dc.h b/platforms/win32/src/win32/gdi32_dc.h
 new file mode 100644
-index 0000000..9fb1443
+index 0000000..cc2e3dd
 --- /dev/null
 +++ b/platforms/win32/src/win32/gdi32_dc.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,17 @@
 +#pragma once
 +// A DirectDraw surface handed to GDI as an HDC: GDI text and fills land in
 +// the surface's guest memory, then the game Blits it as usual.
@@ -1789,6 +1804,9 @@ index 0000000..9fb1443
 +
 +uint32_t GdiAcquireSurfaceDC(uint32_t mem, int w, int h, uint32_t pitch, gfx::Format fmt);
 +void GdiReleaseSurfaceDC(uint32_t hdc);
++// Forgets what was selected into a window, screen or memory DC: a common
++// DC returns to the defaults when released (ReleaseDC, EndPaint, DeleteDC).
++void GdiResetDC(uint32_t hdc);
 +
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
@@ -2711,10 +2729,18 @@ index 4aa597a..d23f536 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..16e3b13 100644
+index d72bda4..4698f17 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
-@@ -521,7 +521,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -26,6 +26,7 @@
+ 
+ #include "runtime/display.h"
+ #include "runtime/log.h"
++#include "win32/gdi32_dc.h"
+ #include "win32/hle.h"
+ #include "win32/input_state.h"
+ #include "win32/kernel32_state.h"
+@@ -521,7 +522,16 @@ void HandleSdlEvent(const SDL_Event& e) {
        }
        AttachClip();
        bool clipped = g_clip.on && g_clip.hwnd == h;
@@ -2732,24 +2758,251 @@ index d72bda4..16e3b13 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -923,6 +932,7 @@ void InjectTestInput() {
-         q.push_back(motion(t, std::atof(a), std::atof(b)));
-       } else if (c == "click") {
-         bool right = n >= 3 && std::string(a) == "right";
-+        double hold = n >= 4 ? std::atof(b) : 0.08;
-         SDL_Event e{};
-         e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-         e.button.button = right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
-@@ -931,7 +941,7 @@ void InjectTestInput() {
-         q.push_back({t, e});
-         e.type = SDL_EVENT_MOUSE_BUTTON_UP;
-         e.button.down = false;
+@@ -858,20 +868,120 @@ void InjectTestFocus() {
+ //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
+ //                         (the game's cursor should follow it exactly),
+ //                         independent of how the frame is shown
+-//   <t> click [left|right]
+-//   <t> key <SDL scancode name> [seconds]   e.g. Escape, Return, Space, A;
+-//                         held for that long (default 0.08)
+-// '#' starts a comment.
++//   <t> click [left|right] [seconds]   held for that long (default 0.08)
++//   <t> key <SDL scancode name> [seconds]   e.g. Escape, Return, Space, A,
++//                         Left_Ctrl ('_' for a space); held for that long
++//                         (default 0.08)
++//   <t> shot <name>       save the next presented frame as
++//                         $<ID>_SHOT_DIR/<name>.bmp (default dir: current)
++// '#' starts a comment. With <ID>_TEST_INPUT_FOLLOW=1 the file is read
++// again for lines appended while the game runs, so a tool can drive it
++// step by step; there a time of "+<d>" means <d> seconds after the line
++// is read.
+ struct TestEvent {
+   double t;
+   SDL_Event e;
++  std::string shot;  // for "shot": the file to save
+ };
+ 
++// Parses one line into `q`; `now` is the time "+<d>" counts from.
++void ParseTestLine(const char* line_in, double now, std::vector<TestEvent>* q) {
++  std::string buf = line_in;
++  if (size_t h = buf.find('#'); h != std::string::npos) buf.resize(h);
++  const char* line = buf.c_str();
++  while (*line == ' ' || *line == '\t') line++;
++  bool relative = *line == '+';
++  if (relative) line++;
++  double t;
++  char cmd[32] = {}, a[256] = {}, b[64] = {};
++  int n = std::sscanf(line, "%lf %31s %255s %63s", &t, cmd, a, b);
++  if (n < 2) {
++    if (std::strspn(line, " \t\r\n") != std::strlen(line)) WarnF("TEST_INPUT: bad line: %s\n", line_in);
++    return;
++  }
++  if (relative) t += now;
++  auto motion = [](double t, float dx, float dy) {
++    SDL_Event e{};
++    e.type = SDL_EVENT_MOUSE_MOTION;
++    e.motion.xrel = dx;
++    e.motion.yrel = dy;
++    return TestEvent{t, e, {}};
++  };
++  std::string c = cmd;
++  if (c == "goto" && n == 4) {
++    // Home: two big moves (the virtual cursor clamps at the edge and
++    // the game re-centres it every frame), then steps of <= 200 px.
++    q->push_back(motion(t, -4000, -4000));
++    q->push_back(motion(t + 0.1, -4000, -4000));
++    q->push_back(motion(t + 0.2, -4000, -4000));
++    float x = std::atof(a), y = std::atof(b);
++    double tt = t + 0.3;
++    while (x > 0 || y > 0) {
++      float sx = std::min(x, 200.0f), sy = std::min(y, 200.0f);
++      q->push_back(motion(tt, sx, sy));
++      x -= sx;
++      y -= sy;
++      tt += 0.1;
++    }
++  } else if (c == "pointer" && n == 4) {
++    SDL_Event e{};
++    e.type = SDL_EVENT_MOUSE_MOTION;
++    e.motion.which = kTestPointer;
++    e.motion.x = std::atof(a);
++    e.motion.y = std::atof(b);
++    q->push_back({t, e, {}});
++  } else if (c == "move" && n == 4) {
++    q->push_back(motion(t, std::atof(a), std::atof(b)));
++  } else if (c == "click") {
++    bool right = n >= 3 && std::string(a) == "right";
++    double hold = n >= 4 ? std::atof(b) : 0.08;
++    SDL_Event e{};
++    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
++    e.button.button = right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
++    e.button.down = true;
++    e.button.clicks = 1;
++    q->push_back({t, e, {}});
++    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
++    e.button.down = false;
++    q->push_back({t + std::max(0.0, hold), e, {}});
++  } else if (c == "key" && n >= 3) {
++    std::string name = a;  // '_' stands for a space ("Left_Ctrl")
++    std::replace(name.begin(), name.end(), '_', ' ');
++    SDL_Scancode sc = SDL_GetScancodeFromName(name.c_str());
++    if (sc == SDL_SCANCODE_UNKNOWN) {
++      WarnF("TEST_INPUT: unknown key %s\n", a);
++      return;
++    }
++    SDL_Event e{};
++    e.type = SDL_EVENT_KEY_DOWN;
++    e.key.scancode = sc;
++    e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
++    e.key.down = true;
++    q->push_back({t, e, {}});
++    e.type = SDL_EVENT_KEY_UP;
++    e.key.down = false;
++    q->push_back({t + (n >= 4 ? std::atof(b) : 0.08), e, {}});
++  } else if (c == "shot" && n >= 3) {
++    const char* dir = Env("SHOT_DIR");
++    q->push_back({t, SDL_Event{}, std::string(dir ? dir : ".") + "/" + a + ".bmp"});
++  } else {
++    WarnF("TEST_INPUT: bad line: %s\n", line_in);
++  }
++}
++
+ void InjectTestInput() {
+   static std::vector<TestEvent> q;
+   static size_t next = 0;
+   static Uint64 t0 = 0;
+   static bool loaded = false;
++  static FILE* follow = nullptr;  // kept open in follow mode
++  static std::string partial;     // a line not yet ended by '\n'
++  static Uint64 last_poll = 0;
++  auto now = [] { return (SDL_GetTicks() - t0) / 1000.0; };
++  auto sort_pending = [] {
++    std::stable_sort(q.begin() + std::ptrdiff_t(next), q.end(),
++                     [](const TestEvent& x, const TestEvent& y) { return x.t < y.t; });
++  };
+   if (!loaded) {
+     loaded = true;
+     t0 = SDL_GetTicks();
+@@ -882,82 +992,36 @@ void InjectTestInput() {
+       WarnF("TEST_INPUT: cannot open %s\n", path);
+       return;
+     }
+-    char line[256];
+-    auto motion = [](double t, float dx, float dy) {
+-      SDL_Event e{};
+-      e.type = SDL_EVENT_MOUSE_MOTION;
+-      e.motion.xrel = dx;
+-      e.motion.yrel = dy;
+-      return TestEvent{t, e};
+-    };
++    char line[512];
+     while (std::fgets(line, sizeof line, f)) {
+-      if (char* h = std::strchr(line, '#')) *h = 0;
+-      double t;
+-      char cmd[32] = {}, a[64] = {}, b[64] = {};
+-      int n = std::sscanf(line, "%lf %31s %63s %63s", &t, cmd, a, b);
+-      if (n < 2) continue;
+-      std::string c = cmd;
+-      if (c == "goto" && n == 4) {
+-        // Home: two big moves (the virtual cursor clamps at the edge and
+-        // the game re-centres it every frame), then steps of <= 200 px.
+-        q.push_back(motion(t, -4000, -4000));
+-        q.push_back(motion(t + 0.1, -4000, -4000));
+-        q.push_back(motion(t + 0.2, -4000, -4000));
+-        float x = std::atof(a), y = std::atof(b);
+-        double tt = t + 0.3;
+-        while (x > 0 || y > 0) {
+-          float sx = std::min(x, 200.0f), sy = std::min(y, 200.0f);
+-          q.push_back(motion(tt, sx, sy));
+-          x -= sx;
+-          y -= sy;
+-          tt += 0.1;
+-        }
+-      } else if (c == "pointer" && n == 4) {
+-        SDL_Event e{};
+-        e.type = SDL_EVENT_MOUSE_MOTION;
+-        e.motion.which = kTestPointer;
+-        e.motion.x = std::atof(a);
+-        e.motion.y = std::atof(b);
+-        q.push_back({t, e});
+-      } else if (c == "move" && n == 4) {
+-        q.push_back(motion(t, std::atof(a), std::atof(b)));
+-      } else if (c == "click") {
+-        bool right = n >= 3 && std::string(a) == "right";
+-        SDL_Event e{};
+-        e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+-        e.button.button = right ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
+-        e.button.down = true;
+-        e.button.clicks = 1;
+-        q.push_back({t, e});
+-        e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+-        e.button.down = false;
 -        q.push_back({t + 0.08, e});
-+        q.push_back({t + std::max(0.0, hold), e});
-       } else if (c == "key" && n >= 3) {
-         SDL_Scancode sc = SDL_GetScancodeFromName(a);
-         if (sc == SDL_SCANCODE_UNKNOWN) {
-@@ -1086,6 +1096,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+-      } else if (c == "key" && n >= 3) {
+-        SDL_Scancode sc = SDL_GetScancodeFromName(a);
+-        if (sc == SDL_SCANCODE_UNKNOWN) {
+-          WarnF("TEST_INPUT: unknown key %s\n", a);
+-          continue;
+-        }
+-        SDL_Event e{};
+-        e.type = SDL_EVENT_KEY_DOWN;
+-        e.key.scancode = sc;
+-        e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
+-        e.key.down = true;
+-        q.push_back({t, e});
+-        e.type = SDL_EVENT_KEY_UP;
+-        e.key.down = false;
+-        q.push_back({t + (n >= 4 ? std::atof(b) : 0.08), e});
+-      } else {
+-        WarnF("TEST_INPUT: bad line: %s", line);
++      size_t len = std::strlen(line);
++      if (len && line[len - 1] != '\n' && Env("TEST_INPUT_FOLLOW")) {
++        partial = line;  // finished by a later append
++        break;
+       }
++      ParseTestLine(line, 0.0, &q);
+     }
+-    std::fclose(f);
+-    std::stable_sort(q.begin(), q.end(),
+-                     [](const TestEvent& x, const TestEvent& y) { return x.t < y.t; });
++    sort_pending();
+     WarnF("TEST_INPUT: %zu events from %s\n", q.size(), path);
++    if (const char* fo = Env("TEST_INPUT_FOLLOW"); fo && *fo && *fo != '0') follow = f;
++    else std::fclose(f);
++  }
++  if (follow && SDL_GetTicks() - last_poll >= 50) {
++    last_poll = SDL_GetTicks();
++    std::clearerr(follow);
++    char buf[512];
++    bool added = false;
++    while (std::fgets(buf, sizeof buf, follow)) {
++      partial += buf;
++      if (partial.empty() || partial.back() != '\n') continue;
++      ParseTestLine(partial.c_str(), now(), &q);
++      partial.clear();
++      added = true;
++    }
++    if (added) sort_pending();
+   }
+   if (next >= q.size()) return;
+-  double t = (SDL_GetTicks() - t0) / 1000.0;
++  double t = now();
+   SDL_WindowID id = 0;
+   {
+     std::lock_guard<std::recursive_mutex> l(g_mu);
+@@ -968,6 +1032,11 @@ void InjectTestInput() {
+   // At most one motion per pump, so each lands in its own game frame.
+   bool moved = false;
+   while (next < q.size() && q[next].t <= t) {
++    if (!q[next].shot.empty()) {
++      gfx::RequestShot(q[next].shot);
++      next++;
++      continue;
++    }
+     SDL_Event e = q[next].e;
+     if (e.type == SDL_EVENT_MOUSE_MOTION) {
+       if (moved) break;
+@@ -1086,6 +1155,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -2772,7 +3025,7 @@ index d72bda4..16e3b13 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1124,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1183,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -2780,7 +3033,7 @@ index d72bda4..16e3b13 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1178,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1237,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -2797,7 +3050,7 @@ index d72bda4..16e3b13 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1251,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1310,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -2806,7 +3059,7 @@ index d72bda4..16e3b13 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1326,6 +1363,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1422,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -2814,7 +3067,7 @@ index d72bda4..16e3b13 100644
    return 1;
  }
  
-@@ -1583,7 +1621,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1680,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -2823,7 +3076,7 @@ index d72bda4..16e3b13 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -2133,12 +2171,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2230,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -2837,15 +3090,32 @@ index d72bda4..16e3b13 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2308,7 +2341,6 @@ HLE("user32.dll", BeginPaint, 2) {
+@@ -2299,16 +2391,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+ // Device contexts are named after their window (see DcForWindow); the
+ // screen DC (GetDC(NULL)) is a constant.
+ HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
+-HLE("user32.dll", ReleaseDC, 2) { return 1; }
++HLE("user32.dll", ReleaseDC, 2) {
++  GdiResetDC(Arg(c, 1));
++  return 1;
++}
+ HLE("user32.dll", BeginPaint, 2) {
+   uint32_t ps = Arg(c, 1), dc = DcForWindow(Arg(c, 0));
+   std::memset(GPtr(ps), 0, 64);
+   Wr32(ps, dc);
+   return dc;
  }
- HLE("user32.dll", EndPaint, 2) { return 1; }
+-HLE("user32.dll", EndPaint, 2) { return 1; }
++HLE("user32.dll", EndPaint, 2) {
++  GdiResetDC(Rd32(Arg(c, 1)));  // PAINTSTRUCT.hdc
++  return 1;
++}
  HLE("user32.dll", FillRect, 3) { return 1; }
 -HLE("user32.dll", DrawTextA, 5) { return 16; }
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2351,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2416,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -3199,6 +3469,95 @@ index 4d70831..dc69851 100644
  std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err);
  // MPEG audio (MP3) through libavcodec.
  std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
+diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
+index 7506145..4ed63a8 100644
+--- a/src/runtime/gfx/present.cpp
++++ b/src/runtime/gfx/present.cpp
+@@ -6,6 +6,8 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <mutex>
++#include <string>
+ #include <vector>
+ 
+ #include "runtime/env.h"
+@@ -13,6 +15,28 @@
+ 
+ namespace recomp::gfx {
+ 
++namespace {
++
++std::mutex g_shot_mu;
++std::string g_shot_path;  // pending RequestShot, empty if none
++
++void SaveFrame(Device& dev, int w, int h, const char* path) {
++  std::vector<uint8_t> px(size_t(w) * h * 4);
++  dev.ReadBack({0, 0, w, h}, px.data(), uint32_t(w * 4), Format::X8R8G8B8);
++  SDL_Surface* surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888,
++                                            px.data(), w * 4);
++  if (!surf) return;
++  if (!SDL_SaveBMP(surf, path)) WarnF("shot: cannot save %s: %s\n", path, SDL_GetError());
++  SDL_DestroySurface(surf);
++}
++
++}  // namespace
++
++void RequestShot(const std::string& path) {
++  std::lock_guard<std::mutex> l(g_shot_mu);
++  g_shot_path = path;
++}
++
+ // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
+ // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
+ // directory).
+@@ -28,18 +52,17 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+   static int frame = 0;
+   frame++;
+   if (every > 0 && frame >= from && frame % every == 0) {
+-    std::vector<uint8_t> px(size_t(w) * h * 4);
+-    dev.ReadBack({0, 0, w, h}, px.data(), uint32_t(w * 4), Format::X8R8G8B8);
+-    SDL_Surface* surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888,
+-                                              px.data(), w * 4);
+     const char* dir = Env("SHOT_DIR");
+     char path[512];
+     std::snprintf(path, sizeof path, "%s/frame_%05d.bmp", dir ? dir : ".", frame);
+-    if (surf) {
+-      SDL_SaveBMP(surf, path);
+-      SDL_DestroySurface(surf);
+-    }
++    SaveFrame(dev, w, h, path);
++  }
++  std::string requested;
++  {
++    std::lock_guard<std::mutex> l(g_shot_mu);
++    requested.swap(g_shot_path);
+   }
++  if (!requested.empty()) SaveFrame(dev, w, h, requested.c_str());
+   dev.Present();
+   // <ID>_HITCH=ms: report frames that took longer than that.
+   static const double hitch_ms = [] {
+diff --git a/src/runtime/gfx/present.h b/src/runtime/gfx/present.h
+index 21b7d41..35a25e6 100644
+--- a/src/runtime/gfx/present.h
++++ b/src/runtime/gfx/present.h
+@@ -10,12 +10,16 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <string>
+ 
+ #include "runtime/gfx/device.h"
+ 
+ namespace recomp::gfx {
+ 
+ void PresentWithDevAids(Device& dev, int w, int h);
++// Dev aid for scripted test input: saves the next presented frame as
++// `path` (BMP). Thread-safe; a later request before that frame replaces it.
++void RequestShot(const std::string& path);
+ 
+ // The backend every graphics front end uses: <ID>_GFX=d3d9 or gpu; by
+ // default SDL_GPU.
 diff --git a/src/x86/ctx.h b/src/x86/ctx.h
 index 0344e09..49f4132 100644
 --- a/src/x86/ctx.h
