@@ -4,6 +4,12 @@ project(EvilIslands LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Default to Debug for quick prototyping; configure a separate release build
+# (build-rel/, -DCMAKE_BUILD_TYPE=RelWithDebInfo) for actual gameplay.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
 set(SwARc_DIR "${CMAKE_CURRENT_SOURCE_DIR}/SwARc" CACHE PATH "")
 set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
 enable_testing()

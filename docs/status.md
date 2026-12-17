@@ -155,6 +155,10 @@
   `check_scene_render`, `check_hero_move`, `check_spells_save`,
   `check_camera_volume`). The build dir is selected with `EI_BUILD_DIR`
   (default `build`).
+- Build types: root `CMakeLists.txt` now defaults `CMAKE_BUILD_TYPE=Debug`
+  for quick prototyping (`build/`, -O0 -g); `build-rel/` stays
+  RelWithDebInfo (-O2 -g, optimized) for actual gameplay and perf checks.
+  Both rebuilt after the HLE/camera changes.
 - Scripted input check `check_camera_volume.py`: wheel zoom, right-button drag
   camera rotation (relative `move` while right held), Options Dźwięk music
   slider drag. `TEST_INPUT wheel up|down` added for this.
