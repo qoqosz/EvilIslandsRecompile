@@ -69,6 +69,10 @@ void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* write
     before[i].assign(g_guest_base + writes[i].addr,
                      g_guest_base + writes[i].addr + writes[i].len);
   const Ctx entry = c;
+  // The return address and arguments: a native body that hands work to
+  // the lifted one rewrites its arguments in place.
+  uint8_t args[64];
+  std::memcpy(args, g_guest_base + entry.esp, sizeof args);
   native(c);
   const Visible vn = See(c);
   for (int i = 0; i < nwrites; i++) {
@@ -77,6 +81,7 @@ void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* write
     std::memcpy(g_guest_base + writes[i].addr, before[i].data(), writes[i].len);
   }
   c = entry;
+  std::memcpy(g_guest_base + entry.esp, args, sizeof args);
   lifted(c);
   const Visible vl = See(c);
   int reported = 0;

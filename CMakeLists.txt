@@ -23,7 +23,7 @@ target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
 
 # Native replacements of the software T&L (src/tl/tl.h): exact only without
 # FMA contraction or fast-math.
-set(EI_TL_SOURCES src/tl/tl_run.cpp src/tl/tl_transform.cpp)
+set(EI_TL_SOURCES src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp)
 set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOMP_X87_FP_FLAGS}")
 
 add_executable(evilislands src/main.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)

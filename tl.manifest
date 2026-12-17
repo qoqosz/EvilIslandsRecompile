@@ -5,3 +5,5 @@
 # f_<VA>_lifted (the reference, and the fallback outside the native code's
 # exact range).
 replace 10003220 TlTransformSoa4   # vtable slot 14
+replace 100072C0 TlTransformOutcode   # vtable slot 18
+replace 1000C480 TlRescaleRecords     # vtable slot 34

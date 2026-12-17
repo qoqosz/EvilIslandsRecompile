@@ -191,6 +191,17 @@
   T&L (3dfpfpu), the rest the game's own code, gfx Blt pixel loops and
   the cursor readback.
 
+- Native T&L (src/tl, tl.manifest, tools/relift.sh): 3dfpfpu vtable slots
+  14 (SoA point transform), 18 (transform + clip outcodes) and 34 (record
+  rescale to screen) replaced by C++ that keeps the guest's binary64
+  operation order (x87 at PC=53) and hands non-finite or flag-raising
+  work to the lifted body; `EVILISLANDS_TL_CHECK=1` runs both and compares
+  (0 mismatches over 65k-262k calls each), `EVILISLANDS_TL_NATIVE=0` runs
+  only the lifted code. Frame pacing sleeps with mach_wait_until instead of
+  spinning in SDL_DelayPrecise. In-game CPU 0.62 -> 0.46 of one core, menu
+  ~0.37; main thread running time -25%. Frame intervals now vary about
+  +-1.5 ms around 16.67 (were +-0.2 ms with the spin).
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
@@ -214,10 +225,14 @@
   character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
 ## Next step
-- CPU footprint (in order): remove the per-frame cursor readback stall
-  (and the per-pixel Blt loops: RawPixel/PutRawPixel/BitsPerPixel);
-  native replacement of the software T&L pipeline. Then more
-  resolutions and fullscreen.
+- CPU footprint: native T&L for the remaining hot vtable slots (40
+  0x1000D910, 35 0x1000C850, 38 0x1000CC80, 9 0x10005AE0, 36 0x1000C970);
+  then the cheaper HLE wins (GDI text caching, per-pixel Blt loops). The
+  cursor readback stall is left as is (the game composes its cursor on the
+  CPU with AND/OR masks; removing it needs a GPU replacement of that
+  routine for ~2.5% CPU). Then more resolutions and fullscreen.
+- Frame pacing: lock presents to vsync instead of the timer grid (two
+  unsynchronised 60 Hz grids judder when their phases meet).
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
 - Continue the tutorial with `tools/ei_drive.sh` toward its people

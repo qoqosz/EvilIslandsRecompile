@@ -4643,10 +4643,10 @@ index 0000000..b411779
 +
 +}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
-index 7506145..5a36e87 100644
+index 7506145..fcd405e 100644
 --- a/src/runtime/gfx/present.cpp
 +++ b/src/runtime/gfx/present.cpp
-@@ -3,9 +3,12 @@
+@@ -3,16 +3,101 @@
  #include "runtime/gfx/present.h"
  
  #include <algorithm>
@@ -4658,8 +4658,12 @@ index 7506145..5a36e87 100644
 +#include <string>
  #include <vector>
  
++#ifdef __APPLE__
++#include <mach/mach_time.h>
++#endif
++
  #include "runtime/env.h"
-@@ -13,6 +16,65 @@
+ #include "runtime/log.h"
  
  namespace recomp::gfx {
  
@@ -4681,7 +4685,11 @@ index 7506145..5a36e87 100644
 +
 +// Sleeps until the next frame start on a grid of exact periods, so
 +// wake-up latency does not add up; a frame more than a period late moves
-+// the grid instead of being followed by a burst.
++// the grid instead of being followed by a burst. SDL_DelayPrecise
++// sleeps in 1 ms steps and spins through the last one: a busy core for
++// several percent of every frame. On macOS a deadline sleep
++// (mach_wait_until: no timer leeway, which grows with a nanosleep's
++// length) wakes close enough to need only a short wait after it.
 +void PaceFrame() {
 +  static Uint64 next = 0, period = 0;
 +  const double fps = FrameLimit();
@@ -4696,7 +4704,22 @@ index 7506145..5a36e87 100644
 +    next = now + p;
 +    return;
 +  }
++#ifdef __APPLE__
++  constexpr Uint64 kMargin = 200000;  // ns
++  if (now + kMargin < next) {
++    static const mach_timebase_info_data_t tb = [] {
++      mach_timebase_info_data_t t;
++      mach_timebase_info(&t);
++      return t;
++    }();
++    const uint64_t ns = next - now - kMargin;
++    mach_wait_until(mach_absolute_time() + ns * tb.denom / tb.numer);
++  }
++  while (SDL_GetTicksNS() < next) {
++  }
++#else
 +  if (now < next) SDL_DelayPrecise(next - now);
++#endif
 +  next += p;
 +}
 +
@@ -4725,7 +4748,7 @@ index 7506145..5a36e87 100644
  // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
  // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
  // directory).
-@@ -28,18 +90,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -28,18 +113,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
    static int frame = 0;
    frame++;
    if (every > 0 && frame >= from && frame % every == 0) {
