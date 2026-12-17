@@ -61,10 +61,23 @@ index 907ecda..c032ef0 100644
  // rate; the timing statistics are zero.
  HLE_NAMED("binkw32.dll", "_BinkGetRealtime@12", BinkGetRealtime, 3) {
 diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
-index ba9ae15..8afcbde 100644
+index ba9ae15..b6fd736 100644
 --- a/platforms/win32/src/win32/d3d7.cpp
 +++ b/platforms/win32/src/win32/d3d7.cpp
-@@ -44,6 +44,17 @@ struct VertexBuffer : com::Object {
+@@ -10,9 +10,12 @@
+ // ARCHITECTURE.md). We do the same to the guest FPU and log it.
+ 
+ #include <algorithm>
++#include <bitset>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <map>
++#include <set>
+ #include <vector>
+ 
+ #include "runtime/log.h"
+@@ -44,6 +47,29 @@ struct VertexBuffer : com::Object {
    }
  };
  
@@ -77,22 +90,35 @@ index ba9ae15..8afcbde 100644
 +  std::map<uint32_t, guest::D3DLIGHT7> lights;
 +  std::map<uint32_t, bool> light_on;
 +  float clip_planes[32][4] = {};
++  // D3D7 BeginStateBlock records only the states changed while recording;
++  // dirty_all marks a full snapshot (Create/CaptureStateBlock).
++  bool dirty_all = false;
++  std::bitset<256> dirty_rs;
++  uint64_t dirty_tss[8] = {};
++  uint32_t dirty_textures = 0;
++  std::set<uint32_t> dirty_transforms;
++  bool dirty_viewport = false;
++  bool dirty_material = false;
++  std::set<uint32_t> dirty_lights;
++  std::set<uint32_t> dirty_light_on;
++  std::bitset<32> dirty_clip_planes;
 +};
 +
  struct Device : com::Object {
    uint32_t d3d = 0;       // IDirect3D7 guest pointer
    Surface* target = nullptr;
-@@ -56,6 +67,9 @@ struct Device : com::Object {
+@@ -56,6 +82,10 @@ struct Device : com::Object {
    std::map<uint32_t, guest::D3DLIGHT7> lights;
    std::map<uint32_t, bool> light_on;
    float clip_planes[32][4] = {};
 +  std::map<uint32_t, StateBlock> state_blocks;
 +  uint32_t next_state_block = 1;
 +  bool recording_state_block = false;
++  StateBlock recording_dirty;  // only its dirty masks are used while recording
    // The render and texture stage states, transforms, lights, ... set so
    // far over Direct3D's defaults: what draws are made with (DrawFf) and
    // what the Get* methods return.
-@@ -171,6 +185,8 @@ namespace {
+@@ -171,6 +201,8 @@ namespace {
  
  using namespace ddraw;
  
@@ -101,7 +127,7 @@ index ba9ae15..8afcbde 100644
  // ---- IDirect3D7 -------------------------------------------------------------------
  
  HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
-@@ -320,6 +336,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -320,6 +352,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
      d3d = d->d3d;
      std::memcpy(textures, d->textures, sizeof textures);
    }
@@ -112,7 +138,39 @@ index ba9ae15..8afcbde 100644
    uint32_t left = com::Release(self);
    if (!left) {
      // The last reference: what the device held goes with it.
-@@ -491,6 +511,47 @@ void SyncLights(Device& d) {
+@@ -416,6 +452,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTransform", D3DD7_SetTransform, 3) {
+   Device* d = Dev(c);
+   const guest::D3DMATRIX& m = *G<guest::D3DMATRIX>(Arg(c, 2));
++  if (d->recording_state_block) d->recording_dirty.dirty_transforms.insert(Arg(c, 1));
+   d->transforms[Arg(c, 1)] = m;
+   if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &m, 64);
+   return D3D_OK;
+@@ -439,6 +476,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+   for (int i = 0; i < 4; i++)
+     for (int j = 0; j < 4; j++)
+       for (int k = 0; k < 4; k++) r.m[i][j] += b.m[i][k] * a.m[k][j];
++  if (d->recording_state_block) d->recording_dirty.dirty_transforms.insert(Arg(c, 1));
+   d->transforms[Arg(c, 1)] = r;
+   if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &r, 64);
+   return D3D_OK;
+@@ -446,6 +484,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+ 
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetViewport", D3DD7_SetViewport, 2) {
+   Device* d = Dev(c);
++  if (d->recording_state_block) d->recording_dirty.dirty_viewport = true;
+   d->viewport = *G<guest::D3DVIEWPORT7>(Arg(c, 1));
+   const auto& v = d->viewport;
+   d->ff.viewport = {v.dwX, v.dwY, v.dwWidth, v.dwHeight, v.dvMinZ, v.dvMaxZ};
+@@ -459,6 +498,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
+ 
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetMaterial", D3DD7_SetMaterial, 2) {
+   Device* d = Dev(c);
++  if (d->recording_state_block) d->recording_dirty.dirty_material = true;
+   d->material = *G<guest::D3DMATERIAL7>(Arg(c, 1));
+   static_assert(sizeof d->ff.material == sizeof d->material);
+   std::memcpy(&d->ff.material, &d->material, sizeof d->material);
+@@ -491,9 +531,101 @@ void SyncLights(Device& d) {
    }
  }
  
@@ -140,33 +198,123 @@ index ba9ae15..8afcbde 100644
 +}
 +
 +void ApplyStateBlockTo(Device& d, const StateBlock& sb) {
++  if (sb.dirty_all) {
++    for (int i = 0; i < 8; i++) {
++      if (sb.textures[i] != d.textures[i]) {
++        if (sb.textures[i]) com::AddRef(sb.textures[i]);
++        if (d.textures[i]) com::Release(d.textures[i]);
++        d.textures[i] = sb.textures[i];
++      }
++    }
++    d.ff = sb.ff;
++    d.transforms = sb.transforms;
++    d.viewport = sb.viewport;
++    d.material = sb.material;
++    d.lights = sb.lights;
++    d.light_on = sb.light_on;
++    std::memcpy(d.clip_planes, sb.clip_planes, sizeof d.clip_planes);
++    SyncLights(d);
++    return;
++  }
++  for (int i = 0; i < 256; i++)
++    if (sb.dirty_rs.test(i)) d.ff.rs[i] = sb.ff.rs[i];
++  for (int st = 0; st < 8; st++)
++    for (int ty = 0; ty < 33; ty++)
++      if (sb.dirty_tss[st] & (1ull << ty)) d.ff.tss[st][ty] = sb.ff.tss[st][ty];
 +  for (int i = 0; i < 8; i++) {
-+    if (sb.textures[i] != d.textures[i]) {
-+      if (sb.textures[i]) com::AddRef(sb.textures[i]);
-+      if (d.textures[i]) com::Release(d.textures[i]);
-+      d.textures[i] = sb.textures[i];
++    if (!(sb.dirty_textures & (1u << i)) || sb.textures[i] == d.textures[i]) continue;
++    if (sb.textures[i]) com::AddRef(sb.textures[i]);
++    if (d.textures[i]) com::Release(d.textures[i]);
++    d.textures[i] = sb.textures[i];
++    d.ff.textures[i] = sb.ff.textures[i];
++  }
++  for (uint32_t ty : sb.dirty_transforms) {
++    auto it = sb.transforms.find(ty);
++    if (it != sb.transforms.end()) {
++      d.transforms[ty] = it->second;
++      if (float* f = gfx::FfTransform(d.ff, ty)) std::memcpy(f, &it->second, 64);
++    } else {
++      d.transforms.erase(ty);
++      if (float* f = gfx::FfTransform(d.ff, ty)) {
++        std::memset(f, 0, 64);
++        f[0] = f[5] = f[10] = f[15] = 1;
++      }
 +    }
 +  }
-+  d.ff = sb.ff;
-+  d.transforms = sb.transforms;
-+  d.viewport = sb.viewport;
-+  d.material = sb.material;
-+  d.lights = sb.lights;
-+  d.light_on = sb.light_on;
-+  std::memcpy(d.clip_planes, sb.clip_planes, sizeof sb.clip_planes);
++  if (sb.dirty_viewport) {
++    d.viewport = sb.viewport;
++    d.ff.viewport = sb.ff.viewport;
++  }
++  if (sb.dirty_material) {
++    d.material = sb.material;
++    d.ff.material = sb.ff.material;
++  }
++  for (uint32_t i : sb.dirty_lights) {
++    auto it = sb.lights.find(i);
++    if (it != sb.lights.end()) d.lights[i] = it->second;
++  }
++  for (uint32_t i : sb.dirty_light_on) {
++    auto it = sb.light_on.find(i);
++    d.light_on[i] = it != sb.light_on.end() && it->second;
++  }
++  for (int i = 0; i < 32; i++)
++    if (sb.dirty_clip_planes.test(i)) {
++      std::memcpy(d.clip_planes[i], sb.clip_planes[i], 16);
++      if (i < 8) std::memcpy(d.ff.clip[i], sb.clip_planes[i], 16);
++    }
 +  SyncLights(d);
 +}
 +
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetLight", D3DD7_SetLight, 3) {
    Device* d = Dev(c);
    const guest::D3DLIGHT7& l = *G<guest::D3DLIGHT7>(Arg(c, 2));
-@@ -574,6 +635,56 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
++  if (d->recording_state_block) d->recording_dirty.dirty_lights.insert(Arg(c, 1));
+   d->lights[Arg(c, 1)] = l;
+   SyncLights(*d);
+   return D3D_OK;
+@@ -509,6 +641,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
+ 
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::LightEnable", D3DD7_LightEnable, 3) {
+   Device* d = Dev(c);
++  if (d->recording_state_block) d->recording_dirty.dirty_light_on.insert(Arg(c, 1));
+   d->light_on[Arg(c, 1)] = Arg(c, 2) != 0;
+   SyncLights(*d);
+   return D3D_OK;
+@@ -524,6 +657,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
+   Device* d = Dev(c);
+   uint32_t s = Arg(c, 1), v = Arg(c, 2);
+   if (s >= 256) return D3D_OK;
++  if (d->recording_state_block) d->recording_dirty.dirty_rs.set(s);
+   d->ff.rs[s] = v;
+   return D3D_OK;
+ }
+@@ -539,6 +673,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
+   Device* d = Dev(c);
+   uint32_t st = Arg(c, 1), type = Arg(c, 2), v = Arg(c, 3);
+   if (st >= 8 || type >= 33) return D3D_OK;
++  if (d->recording_state_block) {
++    d->recording_dirty.dirty_tss[st] |= 1ull << type;
++    if (type == 12) d->recording_dirty.dirty_tss[st] |= (1ull << 13) | (1ull << 14);
++  }
+   d->ff.tss[st][type] = v;
+   // D3DTSS_ADDRESS sets the addressing of both u and v.
+   if (type == 12) d->ff.tss[st][13] = d->ff.tss[st][14] = v;
+@@ -558,6 +696,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
+   if (st >= 8) return D3DERR_INVALIDCALL;
+   Surface* s = surf ? com::As<Surface>(surf) : nullptr;
+   if (surf && !s) return D3DERR_INVALIDCALL;
++  if (d->recording_state_block) d->recording_dirty.dirty_textures |= 1u << st;
+   if (surf) com::AddRef(surf);
+   if (d->textures[st]) com::Release(d->textures[st]);
+   d->textures[st] = surf;
+@@ -574,6 +713,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
    return D3D_OK;
  }
  
 +HLE_NAMED("ddraw.dll", "IDirect3DDevice7::BeginStateBlock", D3DD7_BeginStateBlock, 1) {
 +  Device* d = Dev(c);
 +  d->recording_state_block = true;
++  d->recording_dirty = StateBlock{};
 +  return D3D_OK;
 +}
 +
@@ -175,7 +323,19 @@ index ba9ae15..8afcbde 100644
 +  if (!d->recording_state_block) return D3DERR_INVALIDCALL;
 +  d->recording_state_block = false;
 +  uint32_t handle = d->next_state_block++;
-+  d->state_blocks[handle] = CaptureStateBlockOf(*d);
++  StateBlock sb = CaptureStateBlockOf(*d);
++  sb.dirty_all = false;
++  const StateBlock& rd = d->recording_dirty;
++  sb.dirty_rs = rd.dirty_rs;
++  std::memcpy(sb.dirty_tss, rd.dirty_tss, sizeof sb.dirty_tss);
++  sb.dirty_textures = rd.dirty_textures;
++  sb.dirty_transforms = rd.dirty_transforms;
++  sb.dirty_viewport = rd.dirty_viewport;
++  sb.dirty_material = rd.dirty_material;
++  sb.dirty_lights = rd.dirty_lights;
++  sb.dirty_light_on = rd.dirty_light_on;
++  sb.dirty_clip_planes = rd.dirty_clip_planes;
++  d->state_blocks[handle] = std::move(sb);
 +  if (Arg(c, 1)) Wr32(Arg(c, 1), handle);
 +  return D3D_OK;
 +}
@@ -194,6 +354,7 @@ index ba9ae15..8afcbde 100644
 +  if (it == d->state_blocks.end()) return D3DERR_INVALIDCALL;
 +  ReleaseStateBlockTextures(it->second);
 +  it->second = CaptureStateBlockOf(*d);
++  it->second.dirty_all = true;
 +  return D3D_OK;
 +}
 +
@@ -209,13 +370,23 @@ index ba9ae15..8afcbde 100644
 +HLE_NAMED("ddraw.dll", "IDirect3DDevice7::CreateStateBlock", D3DD7_CreateStateBlock, 3) {
 +  Device* d = Dev(c);
 +  uint32_t handle = d->next_state_block++;
-+  d->state_blocks[handle] = CaptureStateBlockOf(*d);
++  StateBlock sb = CaptureStateBlockOf(*d);
++  sb.dirty_all = true;
++  d->state_blocks[handle] = std::move(sb);
 +  if (Arg(c, 2)) Wr32(Arg(c, 2), handle);
 +  return D3D_OK;
 +}
 +
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
    Wr32(Arg(c, 1), 1);
+   return D3D_OK;
+@@ -583,6 +788,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
+   Device* d = Dev(c);
+   uint32_t i = Arg(c, 1);
+   if (i >= 32) return D3DERR_INVALIDCALL;
++  if (d->recording_state_block) d->recording_dirty.dirty_clip_planes.set(i);
+   std::memcpy(d->clip_planes[i], GPtr(Arg(c, 2)), 16);
+   if (i < 8) std::memcpy(d->ff.clip[i], d->clip_planes[i], 16);
    return D3D_OK;
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
 index 34266a6..6c97948 100644
@@ -863,7 +1034,7 @@ index 0000000..4ac2dfa
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..08d8324 100644
+index 1a1132e..edab608 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
 @@ -1,14 +1,28 @@
@@ -1382,7 +1553,7 @@ index 1a1132e..08d8324 100644
  
  HLE("gdi32.dll", GetDeviceCaps, 2) {
    switch (Arg(c, 1)) {
-@@ -77,7 +545,30 @@ HLE("gdi32.dll", GetCharWidthA, 4) {
+@@ -77,7 +545,31 @@ HLE("gdi32.dll", GetCharWidthA, 4) {
  }
  
  HLE("gdi32.dll", TextOutW, 5) { return 1; }
@@ -1397,6 +1568,7 @@ index 1a1132e..08d8324 100644
 +  if (rect_va) r = *reinterpret_cast<guest::RECT*>(GPtr(rect_va));
 +  if (options & 2) FillRectDc(dc, r, ColorRefToArgb(dc.bk_color));  // ETO_OPAQUE
 +  std::string text = GuestText(Arg(c, 5), int32_t(Arg(c, 6)));
++
 +  if (!text.empty()) {
 +    int x = int32_t(Arg(c, 1)), y = int32_t(Arg(c, 2));
 +    if (dc.bk_mode == 2) {
@@ -1414,7 +1586,7 @@ index 1a1132e..08d8324 100644
  HLE("gdi32.dll", GetPixel, 3) { return 0; }
  HLE("gdi32.dll", DPtoLP, 3) { return 1; }
  
-@@ -86,5 +577,182 @@ HLE("gdi32.dll", GetDIBits, 7) {
+@@ -86,5 +578,183 @@ HLE("gdi32.dll", GetDIBits, 7) {
    return 0;
  }
  
@@ -1529,6 +1701,7 @@ index 1a1132e..08d8324 100644
 +  SurfaceDC& dc = it->second;
 +  std::string text = GuestText(Arg(c, 3), int32_t(Arg(c, 4)));
 +  int x = int32_t(Arg(c, 1)), y = int32_t(Arg(c, 2));
++
 +  if (!text.empty() && dc.bk_mode == 2) {
 +    int tw = 0, th = 0;
 +    MeasureLine(dc.font, text, &tw, &th);

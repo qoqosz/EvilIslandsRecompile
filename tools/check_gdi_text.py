@@ -9,6 +9,25 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def bright_pixels(path, box):
+    b = open(path, "rb").read()
+    off = struct.unpack_from("<I", b, 10)[0]
+    w, h = struct.unpack_from("<ii", b, 18)
+    bpp = struct.unpack_from("<H", b, 28)[0]
+    stride = ((w * bpp + 31) // 32) * 4
+    topdown, H = h < 0, abs(h)
+    l, t, r, bo = box
+    n = 0
+    for y in range(t, min(bo, H)):
+        row_y = y if topdown else H - 1 - y
+        row = off + row_y * stride
+        for x in range(l, min(r, w)):
+            i = row + x * (bpp // 8)
+            if max(b[i], b[i + 1], b[i + 2]) > 100:
+                n += 1
+    return n
+
+
 def text_pixels(path, box):
     b = open(path, "rb").read()
     off = struct.unpack_from("<I", b, 10)[0]
@@ -56,10 +75,13 @@ def main():
         label_box = (380, 210, 460, 270)   # "Łatwy" / "Trudny"
         for name in reversed(files):
             path = os.path.join(shots, name)
-            if text_pixels(path, title_box) > 60 and text_pixels(path, label_box) > 60:
-                print(f"OK: GDI text rendered in {name}")
+            v = bright_pixels(path, (263, 408, 338, 458))
+            x = bright_pixels(path, (463, 408, 538, 458))
+            if (text_pixels(path, title_box) > 60 and text_pixels(path, label_box) > 60
+                    and v > 200 and x > 200):
+                print(f"OK: GDI text and panel buttons rendered in {name}")
                 return
-        raise SystemExit("FAIL: no screenshot shows the difficulty text panel")
+        raise SystemExit("FAIL: no screenshot shows the difficulty text and buttons")
     finally:
         shutil.rmtree(td, ignore_errors=True)
 

@@ -34,8 +34,24 @@
   (movd/movq, paddw, pmullw, pmulhw, punpcklbw/lwd, packuswb, pand/por/pxor,
   psllw/psrlw, reg/imm forms) and verifies lift report has no MMX
   unimplemented sites.
-- `tools/check_gdi_text.py`: screenshot check that the difficulty panel text
-  (Polish cp1250) is rasterised and visible.
+- **Rendering fixed (D3D7 state-block semantics)**: `BeginStateBlock`/`EndStateBlock`
+  now record only the states changed while recording and `ApplyStateBlock`
+  applies just that delta instead of restoring a full snapshot. The game
+  records startup blocks with ZENABLE=0 and applies them every frame; full
+  restores were disabling depth/culling and resetting texture/render state,
+  which clipped away terrain triangles and hid UI panels/buttons.
+- With delta state blocks, full scenes render in-game:
+  - main menu island/bridge/water/terrain with no sky holes;
+  - Options screen panel, categories, toggles, sliders and V/X buttons
+    (H toggles the initial options tutorial help overlay);
+  - difficulty dialog panel, radio boxes, wrapped description and V/X buttons;
+  - tutorial/gameplay 3D island scene with HUD (portrait/health bars, dialogue
+    box, minimap, action icons, compass, inventory portrait) and GDI text.
+- Tests: `tools/check_scene_render.py` verifies menu terrain, tutorial/gameplay
+  scene/HUD and options V/X buttons; `tools/check_gdi_text.py` verifies the
+  difficulty panel text and buttons; `tools/check_cursor.py` checks the
+  software cursor under the pointer (now searches near the pointer because
+  the brighter scene contains gold UI art).
 - Fixed software-cursor/host-pointer mismatch: in DirectDraw exclusive mode
   SwARc now maps the free host pointer absolutely instead of accumulating a
   virtual cursor from (0,0) (unless the game clips/grabs the pointer or
@@ -50,15 +66,15 @@
 - Two benign traces at menu/loading: `AIL_set_sample_volume: unknown sample
   handle 00000000()` and `SuspendThread on a running thread is not supported`.
 - Warnings for `LoadLibraryA(D3D8.DLL): not provided` are expected (game probes).
-- GDI text/fills into memory-backed surface HDCs work, but GDI bitmaps/icons,
-  clipping regions, coordinate transforms and many 2D primitives are still
-  stubs; some UI button art or screens using those may be incomplete. Options
-  and tutorial text layout (word wrap/spacing) should be visually compared
-  against the original after recent wrapping changes.
+- GDI text/fills into memory-backed surface HDCs work and current menu/options/
+  difficulty/tutorial UI renders fully; GDI bitmaps/icons, clipping regions,
+  coordinate transforms and many 2D primitives remain stubs for screens that
+  may use them. In-game screens beyond the tutorial start and save/load still
+  need visual checks against the original.
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
 
 ## Next step
-- Continue past the intro tutorial: advance/respond to dialogue and exercise
-  character movement/camera/world interaction with scripted input; check the
-  next unimplemented imports (advapi32/comctl32/shell32/gdi32 etc.) and fix
+- Continue past the intro dialogue: exercise character dialogue/camera
+  movement/world interaction with scripted input; check the next unimplemented
+  imports (advapi32/comctl32/shell32/gdi32 etc.), verify save/load, and fix
   the Miles sample-handle warning.
