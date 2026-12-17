@@ -7,3 +7,4 @@ build/
 *.dylib
 .DS_Store
 SwARc/
+__pycache__/

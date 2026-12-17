@@ -60,6 +60,22 @@
   and screenshots; `tools/check_cursor.py` asserts the game cursor lands under
   the pointer.
 
+- **Hero moves on mouse click (tutorial island)**. Root cause was audio, not
+  input: every game WAV is IMA ADPCM (WAVE format 0x11) and SwARc's
+  `MakeWavSource` only took PCM, so `AIL_set_named_sample_file` produced no
+  source, the sample never played and its EOS callback (0x6B75E0) never
+  fired. The hero's scripted command (type 0x2B) waits on the intro voice
+  line's sound handle and keeps the unit flag 0x800000 set until it ends;
+  the server move handler 0x66FFF0 skips units with that flag, so every
+  ground click (command 0x30) was dropped. Fix: `MakeWavSource` decodes IMA
+  ADPCM WAVs with the existing block decoder (test compares against
+  libavcodec `adpcm_ima_wav`), and `AIL_set_named_sample_file` now warns
+  loudly when a sample cannot be decoded. Game sounds/voice now load.
+- Tests: `tools/check_hero_move.py` runs the tutorial flow, clicks the
+  ground and checks the camera follows the walking hero (view change
+  ~0.36 vs ~0.003 before clicks; pre-fix ~0.002). Scripted input lives in
+  `tests/input/tutorial_move.txt`.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
@@ -74,7 +90,8 @@
 - WSOCK32 multiplayer skipped. Bink decoded through FFmpeg in SwARc.
 
 ## Next step
-- Continue past the intro dialogue: exercise character dialogue/camera
-  movement/world interaction with scripted input; check the next unimplemented
-  imports (advapi32/comctl32/shell32/gdi32 etc.), verify save/load, and fix
-  the Miles sample-handle warning.
+- Manual check with real mouse input (no BACKGROUND): left-click walk,
+  right-click, double-click (run), camera keys; listen to sound/voice.
+- Continue the tutorial: dialogue advance, world interaction, inventory/map
+  panels; check the next unimplemented imports (advapi32/comctl32/shell32/
+  gdi32 etc.), verify save/load, and fix the Miles sample-handle-0 warning.

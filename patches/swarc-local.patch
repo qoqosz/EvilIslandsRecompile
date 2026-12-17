@@ -2315,7 +2315,7 @@ index fe5f376..7a8ba28 100644
  }  // namespace
  }  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/mss32.cpp b/platforms/win32/src/win32/mss32.cpp
-index d09f448..ba07c52 100644
+index d09f448..df56264 100644
 --- a/platforms/win32/src/win32/mss32.cpp
 +++ b/platforms/win32/src/win32/mss32.cpp
 @@ -83,6 +83,7 @@ struct Sample {
@@ -2347,7 +2347,7 @@ index d09f448..ba07c52 100644
    uint32_t next_timer = 1;  // 0 reads as "no timer" to the game
    bool service_started = false;
    uint32_t provider_names[kProviderCount] = {};
-@@ -1901,6 +1909,195 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
+@@ -1901,6 +1909,202 @@ HLE_NAMED("mss32.dll", "_AIL_WAV_info@8", AIL_WAV_info, 2) {
    return 1;
  }
  
@@ -2459,6 +2459,13 @@ index d09f448..ba07c52 100644
 +  std::string err;
 +  auto src = audio::MakeWavSource(bytes, &err);
 +  if (!src) src = audio::MakeSource(bytes, &err);
++  if (!src) {
++    // Loud: a sample that cannot play never ends, so a game waiting for
++    // its end-of-sample callback would wait forever.
++    WarnF("mss32: AIL_set_named_sample_file(%s): %s\n",
++          image && size ? "<image>" : GStr(filename).c_str(), err.c_str());
++    SetError(err);
++  }
 +  std::lock_guard<std::mutex> l(Mu());
 +  Sample* s = FindSample(h, false, "AIL_set_named_sample_file");
 +  if (!s) return 0;
@@ -3154,6 +3161,44 @@ index d72bda4..16e3b13 100644
  }  // namespace
  }  // namespace hle
  }  // namespace recomp
+diff --git a/src/runtime/audio/source.cpp b/src/runtime/audio/source.cpp
+index 8c5a660..7fbd677 100644
+--- a/src/runtime/audio/source.cpp
++++ b/src/runtime/audio/source.cpp
+@@ -212,6 +212,19 @@ std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err) {
+     *err = "malformed WAV";
+     return nullptr;
+   }
++  // WAVE_FORMAT_IMA_ADPCM: Miles plays these natively. The data chunk is
++  // the same block layout as headerless ADPCM data, so it decodes up front
++  // like that (a compressed source: bytes_per_frame 0).
++  if (w.format == 0x11 && w.bits == 4 && w.channels >= 1 && w.channels <= 2 && w.rate &&
++      w.block_align >= 4u * w.channels) {
++    RawFormat f;
++    f.channels = w.channels;
++    f.rate = int(w.rate);
++    f.bits = 4;
++    f.adpcm = true;
++    f.block_size = w.block_align;
++    return MakeRawSource(data->data() + w.data_offset, w.data_len, f, err);
++  }
+   if (w.format != 1 || (w.bits != 8 && w.bits != 16) || w.channels < 1 ||
+       w.channels > 2 || w.block_align != w.channels * w.bits / 8 || !w.rate) {
+     *err = "unsupported WAV format " + std::to_string(w.format) + " (" +
+diff --git a/src/runtime/audio/source.h b/src/runtime/audio/source.h
+index 4d70831..dc69851 100644
+--- a/src/runtime/audio/source.h
++++ b/src/runtime/audio/source.h
+@@ -46,7 +46,8 @@ uint32_t RiffSize(const uint8_t* first8);
+ // Parses a RIFF WAVE image of `len` bytes.
+ bool ParseWav(const uint8_t* p, size_t len, WavInfo* out);
+ 
+-// 8/16-bit PCM WAV. Returns null and sets *err for anything else.
++// 8/16-bit PCM or IMA ADPCM (format 0x11, mono/stereo) WAV. Returns null
++// and sets *err for anything else.
+ std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err);
+ // MPEG audio (MP3) through libavcodec.
+ std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
 diff --git a/src/x86/ctx.h b/src/x86/ctx.h
 index 0344e09..49f4132 100644
 --- a/src/x86/ctx.h
@@ -3279,6 +3324,162 @@ index 0000000..1a26633
 +}
 +
 +}  // namespace recomp::mmx
+diff --git a/tests/audio_source_test.cpp b/tests/audio_source_test.cpp
+index 9de9a9d..3db32ee 100644
+--- a/tests/audio_source_test.cpp
++++ b/tests/audio_source_test.cpp
+@@ -1,7 +1,9 @@
+ // audio_source_test: raw sample decoding (audio/source.h). Checks that an
+ // IMA ADPCM final block cut short is decoded from the bytes it has, as the
+ // first frames of the whole block, without reading past it (the data ends
+-// at a page that faults).
++// at a page that faults). Also decodes IMA ADPCM WAV files (format 0x11)
++// and compares them sample for sample with libavcodec's adpcm_ima_wav
++// decoder as an independent reference.
+ 
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -13,6 +15,11 @@
+ 
+ #include "runtime/audio/source.h"
+ 
++extern "C" {
++#include <libavcodec/avcodec.h>
++#include <libavutil/channel_layout.h>
++}
++
+ using namespace recomp;
+ 
+ namespace {
+@@ -28,9 +35,128 @@ int g_failures = 0;
+     }                                                                     \
+   } while (0)
+ 
++void Put16(std::vector<uint8_t>* v, uint32_t x) {
++  v->push_back(uint8_t(x));
++  v->push_back(uint8_t(x >> 8));
++}
++void Put32(std::vector<uint8_t>* v, uint32_t x) {
++  Put16(v, x & 0xFFFF);
++  Put16(v, x >> 16);
++}
++
++// A RIFF WAVE file of `blocks` IMA ADPCM blocks of pseudo-random nibbles.
++std::vector<uint8_t> ImaWav(int ch, uint32_t block_align, int blocks, uint32_t seed) {
++  std::vector<uint8_t> data(size_t(block_align) * size_t(blocks));
++  for (auto& b : data) b = uint8_t((seed = seed * 1664525u + 1013904223u) >> 24);
++  for (int k = 0; k < blocks; k++)
++    for (int c = 0; c < ch; c++) {
++      uint8_t* h = data.data() + size_t(k) * block_align + 4 * size_t(c);
++      h[2] = uint8_t(h[2] % 89);  // valid step index
++      h[3] = 0;
++    }
++  const uint32_t per_block = (block_align - 4u * uint32_t(ch)) * 2u / uint32_t(ch) + 1u;
++  std::vector<uint8_t> w;
++  for (char x : std::string("RIFF")) w.push_back(uint8_t(x));
++  Put32(&w, 0);  // patched below
++  for (char x : std::string("WAVEfmt ")) w.push_back(uint8_t(x));
++  Put32(&w, 20);
++  Put16(&w, 0x11);
++  Put16(&w, uint32_t(ch));
++  Put32(&w, 22050);
++  Put32(&w, 22050u * block_align / per_block);
++  Put16(&w, block_align);
++  Put16(&w, 4);
++  Put16(&w, 2);  // cbSize
++  Put16(&w, per_block);
++  for (char x : std::string("data")) w.push_back(uint8_t(x));
++  Put32(&w, uint32_t(data.size()));
++  w.insert(w.end(), data.begin(), data.end());
++  const uint32_t riff = uint32_t(w.size() - 8);
++  std::memcpy(w.data() + 4, &riff, 4);
++  return w;
++}
++
++// Interleaved int16 frames of the WAV's data chunk through libavcodec.
++bool FfmpegIma(const std::vector<uint8_t>& wav, int ch, uint32_t block_align, size_t data_off,
++               std::vector<int16_t>* out) {
++  const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_ADPCM_IMA_WAV);
++  if (!codec) return false;
++  AVCodecContext* ctx = avcodec_alloc_context3(codec);
++  av_channel_layout_default(&ctx->ch_layout, ch);
++  ctx->sample_rate = 22050;
++  ctx->block_align = int(block_align);
++  ctx->bits_per_coded_sample = 4;
++  bool ok = avcodec_open2(ctx, codec, nullptr) == 0;
++  AVPacket* pkt = av_packet_alloc();
++  AVFrame* fr = av_frame_alloc();
++  for (size_t off = data_off; ok && off + block_align <= wav.size(); off += block_align) {
++    pkt->data = const_cast<uint8_t*>(wav.data() + off);
++    pkt->size = int(block_align);
++    ok = avcodec_send_packet(ctx, pkt) == 0;
++    while (ok && avcodec_receive_frame(ctx, fr) == 0) {
++      for (int i = 0; i < fr->nb_samples; i++)
++        for (int c = 0; c < ch; c++) {
++          const bool planar = av_sample_fmt_is_planar(AVSampleFormat(fr->format));
++          out->push_back(planar ? reinterpret_cast<const int16_t*>(fr->data[c])[i]
++                                : reinterpret_cast<const int16_t*>(fr->data[0])[i * ch + c]);
++        }
++      av_frame_unref(fr);
++    }
++  }
++  av_frame_free(&fr);
++  av_packet_free(&pkt);
++  avcodec_free_context(&ctx);
++  return ok;
++}
++
+ }  // namespace
+ 
+ int main() {
++  // IMA ADPCM WAV files against libavcodec.
++  for (int ch = 1; ch <= 2; ch++)
++    for (uint32_t block_align : {256u * uint32_t(ch), 512u * uint32_t(ch), 36u * uint32_t(ch)}) {
++      const int blocks = 5;
++      auto wav = ImaWav(ch, block_align, blocks, 0x1234u + block_align);
++      audio::WavInfo info;
++      CHECK(audio::ParseWav(wav.data(), wav.size(), &info));
++      std::string err;
++      auto src = audio::MakeWavSource(
++          std::make_shared<const std::vector<uint8_t>>(wav), &err);
++      CHECK(src != nullptr);
++      if (!src) {
++        std::fprintf(stderr, "MakeWavSource: %s\n", err.c_str());
++        continue;
++      }
++      CHECK(src->channels() == ch && src->rate() == 22050);
++      CHECK(src->bytes_per_frame() == 0);
++      const int64_t per_block = (block_align - 4 * ch) * 2 / ch + 1;
++      CHECK(src->Length() == per_block * blocks);
++      std::vector<float> got(size_t(src->Length() + 16) * size_t(ch));
++      const int n = src->Read(got.data(), int(src->Length() + 16));
++      CHECK(n == src->Length());
++      std::vector<int16_t> ref;
++      CHECK(FfmpegIma(wav, ch, block_align, info.data_offset, &ref));
++      CHECK(ref.size() == size_t(n) * size_t(ch));
++      size_t bad = 0;
++      for (size_t i = 0; i < ref.size() && i < size_t(n) * size_t(ch); i++)
++        if (int(got[i] * 32768.0f) != ref[i]) bad++;
++      CHECK(bad == 0);
++      // Seek back to the start replays the same frames.
++      CHECK(src->Seek(0));
++      std::vector<float> again(got.size());
++      CHECK(src->Read(again.data(), n) == n);
++      CHECK(std::memcmp(again.data(), got.data(), size_t(n) * size_t(ch) * sizeof(float)) == 0);
++    }
++
++  // A WAV format that is neither PCM nor IMA ADPCM is still refused.
++  {
++    auto wav = ImaWav(1, 256, 1, 7);
++    wav[20] = 0x02;  // MS ADPCM
++    std::string err;
++    CHECK(audio::MakeWavSource(std::make_shared<const std::vector<uint8_t>>(wav), &err) == nullptr);
++    CHECK(!err.empty());
++  }
++
+   const size_t page = size_t(sysconf(_SC_PAGESIZE));
+   auto* map = static_cast<uint8_t*>(
+       mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
 index 386100c..ff8a954 100644
 --- a/tools/lifter_x86/emit.cpp
