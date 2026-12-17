@@ -202,6 +202,26 @@
   spinning in SDL_DelayPrecise. In-game CPU 0.62 -> 0.41 of one core
   (0.69 before the x87 work), menu ~0.35; main thread running time -35%. Frame intervals now vary about
   +-1.5 ms around 16.67 (were +-0.2 ms with the spin).
+- Resolutions and fullscreen. The game renders correctly at 800x600, 1024x768,
+  1280x960, 1600x1200 and widescreen (1280x800, 1440x900, 1920x1080 checked by
+  screenshot: menu, difficulty dialog, tutorial and the first gameplay scene;
+  the viewport gains width, HUD and dialogs anchor to the screen, UI sprites
+  and text keep their pixel size). Pick one with `EVILISLANDS_RESOLUTION=WxH`
+  (sets VideoResolution; unset, the registry value wins). The mode list
+  offered to the game is `display_modes` in src/main.cpp (4:3 up to 1920x1440,
+  wide up to 2560x1440), cut at the desktop size. Normal launches go
+  borderless fullscreen at the desktop size, the frame letterboxed with its
+  aspect kept; `EVILISLANDS_FULLSCREEN=window|desktop|exclusive` overrides and
+  automated runs stay windowed. Cmd+F, Ctrl+Cmd+F and Alt+Enter toggle window
+  and fullscreen live (the game sees none of these keys; swap chain and mouse
+  mapping survive). Windows are the game's size in points, shrunk to fit the
+  screen. The presenter samples nearest at whole-number scales (800x600 on
+  Retina is crisp) and linear otherwise. Verified in automated windowed and
+  fullscreen runs; mouse clicks in letterboxed fullscreen land correctly.
+  Limits: there is no in-game video options list (the game reads only
+  VideoResolution from the registry, a restart picks a new one); high modes
+  cost CPU per pixel; a single SIGSEGV at 1920x1080 start-up was seen once in
+  ~4 runs and not reproduced (not shown to be resolution related).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
@@ -231,7 +251,7 @@
   cheaper HLE wins (GDI text caching, per-pixel Blt loops). The
   cursor readback stall is left as is (the game composes its cursor on the
   CPU with AND/OR masks; removing it needs a GPU replacement of that
-  routine for ~2.5% CPU). Then more resolutions and fullscreen.
+  routine for ~2.5% CPU).
 - Frame pacing: lock presents to vsync instead of the timer grid (two
   unsynchronised 60 Hz grids judder when their phases meet).
 - Manual check with real mouse input (no BACKGROUND): left-click walk,

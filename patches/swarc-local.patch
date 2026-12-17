@@ -1,5 +1,5 @@
 diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
-index 2a8be39..5959917 100644
+index 2a8be39..0477c88 100644
 --- a/ARCHITECTURE.md
 +++ b/ARCHITECTURE.md
 @@ -393,6 +393,18 @@ against the hardware):
@@ -36,6 +36,41 @@ index 2a8be39..5959917 100644
  
  Range. Every value a double holds is zero, or has a magnitude in
  [2^-511, 2^512). Such a value has at most 53 significand bits and is a
+@@ -837,8 +853,12 @@ game's back. What games see and what the host shows:
+ - Modes (EnumDisplaySettings, ChangeDisplaySettings, DirectDraw's
+   EnumDisplayModes; one list, `DisplayModeSizes()`): the classic 4:3 and
+   5:4 sizes, common wide ones (1280x720 to 3840x2160) and the desktop's
+-  own size, up to the desktop's size, in 16 and 32 bpp. A mode switch
++  own size, up to the desktop's size, in 16 and 32 bpp;
++  `GameConfig::display_modes` replaces that list with the sizes a game
++  handles (still cut at the desktop's size). A mode switch
+   makes that the screen the game sees (GetSystemMetrics, ...).
++  `GameConfig::registry_override` sets registry values on every start
++  (a game setting taken from the command line or an env var).
+ - Host fullscreen: a visible top-level window that covers the whole
+   screen the game sees (a popup at a switched mode, a borderless window
+   at the desktop's size, DirectDraw exclusive mode) goes fullscreen on
+@@ -853,12 +873,18 @@ game's back. What games see and what the host shows:
+   compositor (Wayland emulates mode switches by scaling) never stretches
+   it. The cursor clip and focus handling are those of any window: a
+   clip is in the game's screen coordinates, whatever the host window's
+-  size.
++  size. Cmd+F, Ctrl+Cmd+F and Alt+Enter (`gfx::IsFullscreenToggleChord`;
++  the game sees neither key) switch between a host window and the
++  configured fullscreen policy (Desktop where that is Window) at run
++  time: only the host window changes, the swap chain follows the
++  drawable and the pointer keeps mapping through the fitted rectangle.
++  A host window is shrunk (aspect kept) to fit the display's usable area.
+ - Presentation: the frame (the game's back buffer: the display mode, or
+   a window's client area as the game sees it; OpenGL's default
+   framebuffer has that size too, not the host window's) is shown scaled
+   to fit the host window with its aspect kept and black bars around it
+-  (`gfx::FitRect`), in every backend's present (SDL_GPU: a clear and a
++  (`gfx::FitRect`; sampled nearest when the scale is a whole number,
++  `gfx::IsIntegerScale`, else linear), in every backend's present (SDL_GPU: a clear and a
+   blit into the fitted rectangle; d3d9: a swap chain of the window's
+   size, recreated with a device Reset when the window changes size).
+   The bars appear when the mode's aspect differs from the screen's (4:3
 diff --git a/cmake/host.cmake b/cmake/host.cmake
 index e30b55d..4e3ad30 100644
 --- a/cmake/host.cmake
@@ -144,10 +179,34 @@ index 0a35722..ab52f8c 100644
  Implemented by runtime/audio/digital_reverb; checked bit for bit by
  recomp_add_digital_reverb_test.
 diff --git a/platforms/win32/src/win32/advapi32.cpp b/platforms/win32/src/win32/advapi32.cpp
-index 2b4ea5b..e244e42 100644
+index 2b4ea5b..c47cc64 100644
 --- a/platforms/win32/src/win32/advapi32.cpp
 +++ b/platforms/win32/src/win32/advapi32.cpp
-@@ -201,6 +201,126 @@ HLE("advapi32.dll", RegSetValueExA, 6) {
+@@ -79,9 +79,23 @@ void Save() {
+   }
+ }
+ 
++// GameConfig::registry_override on top of whatever is loaded.
++void ApplyOverrides() {
++  for (const auto& r : Game().registry_override) {
++    std::string k = Lower(r.key);
++    for (size_t i = k.find('\\', k.find('\\') + 1); i != std::string::npos;
++         i = k.find('\\', i + 1))
++      g_reg[k.substr(0, i)];
++    g_reg[k][Lower(r.name)] = Str(r.value);
++  }
++}
++
+ void LoadOnce() {
+   if (g_reg_loaded) return;
+   g_reg_loaded = true;
++  struct Over {
++    ~Over() { ApplyOverrides(); }
++  } over;
+   std::ifstream f(RegFile());
+   if (!f) {
+     Seed();
+@@ -201,6 +215,126 @@ HLE("advapi32.dll", RegSetValueExA, 6) {
    return kErrorSuccess;
  }
  
@@ -274,7 +333,7 @@ index 2b4ea5b..e244e42 100644
  HLE("advapi32.dll", GetUserNameA, 2) {
    std::string n = "Player";
    uint32_t buf = Arg(c, 0), psize = Arg(c, 1);
-@@ -287,6 +407,12 @@ HLE("ole32.dll", IIDFromString, 2) {
+@@ -287,6 +421,12 @@ HLE("ole32.dll", IIDFromString, 2) {
    return 0;
  }
  
@@ -3259,10 +3318,29 @@ index 78e8890..9c71a84 100644
    p.thread_init = InitTeb;
    p.thread_exit = FinishThread;
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
-index b95bb79..bcd8268 100644
+index b95bb79..1c4e2db 100644
 --- a/platforms/win32/src/win32/process.h
 +++ b/platforms/win32/src/win32/process.h
-@@ -53,6 +53,22 @@ struct GameConfig : recomp::GameConfig {
+@@ -31,6 +31,18 @@ struct GameConfig : recomp::GameConfig {
+     std::string key, name, value;
+   };
+   std::vector<RegistryString> registry;
++  // Registry values set on every start, over what the registry file holds
++  // (a game setting chosen on the command line or by an env var). They are
++  // saved with the rest like any value the game writes.
++  std::vector<RegistryString> registry_override;
++
++  // The display modes DirectDraw and EnumDisplaySettings offer, in pixels:
++  // the sizes the game handles well. Sizes above the host desktop's are
++  // left out. Empty: a built-in list of common sizes up to the desktop's.
++  struct DisplayModeSize {
++    int w, h;
++  };
++  std::vector<DisplayModeSize> display_modes;
+ 
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+@@ -53,6 +65,22 @@ struct GameConfig : recomp::GameConfig {
    };
    Fullscreen fullscreen = Fullscreen::Desktop;
  
@@ -3544,7 +3622,7 @@ index 4aa597a..554272d 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..0dd6196 100644
+index d72bda4..bf6dbee 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,6 +26,7 @@
@@ -3555,7 +3633,38 @@ index d72bda4..0dd6196 100644
  #include "win32/hle.h"
  #include "win32/input_state.h"
  #include "win32/kernel32_state.h"
-@@ -521,7 +522,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -427,6 +428,8 @@ void ActivateApp(uint32_t hwnd, bool active) {
+   Post(hwnd, active ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+ }
+ 
++void ToggleFullscreen();
++
+ void HandleSdlEvent(const SDL_Event& e) {
+   switch (e.type) {
+     case SDL_EVENT_QUIT: {
+@@ -455,6 +458,21 @@ void HandleSdlEvent(const SDL_Event& e) {
+       uint8_t vk = VkFromScancode(e.key.scancode);
+       if (!h || !vk) break;
+       bool down = e.type == SDL_EVENT_KEY_DOWN;
++      {
++        // The host's fullscreen chords: the game sees neither the key's
++        // press nor its release.
++        static std::set<int> swallowed;
++        const int sc = int(e.key.scancode);
++        const bool alt = g_key_down[0x12] || (e.key.mod & SDL_KMOD_ALT);
++        const bool gui = g_key_down[0x5B] || g_key_down[0x5C] || (e.key.mod & SDL_KMOD_GUI);
++        if (!down && swallowed.erase(sc)) break;
++        if (down && gfx::IsFullscreenToggleChord(sc, alt, gui)) {
++          swallowed.insert(sc);
++          if (!e.key.repeat) ToggleFullscreen();
++          break;
++        }
++        if (down) swallowed.erase(sc);  // (macOS drops the release under Cmd)
++      }
+       bool was_down = g_key_down[GenericVk(vk)];
+       SetKey(vk, down);
+       SetKey(GenericVk(vk), down);
+@@ -521,7 +539,16 @@ void HandleSdlEvent(const SDL_Event& e) {
        }
        AttachClip();
        bool clipped = g_clip.on && g_clip.hwnd == h;
@@ -3573,7 +3682,7 @@ index d72bda4..0dd6196 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -607,7 +617,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -607,7 +634,11 @@ void HandleSdlEvent(const SDL_Event& e) {
  }
  
  // Writes a guest MSG.
@@ -3585,7 +3694,21 @@ index d72bda4..0dd6196 100644
    Wr32(va + 0, m.hwnd);
    Wr32(va + 4, m.msg);
    Wr32(va + 8, m.wparam);
-@@ -664,11 +678,35 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+@@ -651,8 +682,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
+ }
+ 
+ 
++// The host's fullscreen chord (ToggleFullscreen) overrides the configured
++// policy for the rest of the run: -1 none, else a GameConfig::Fullscreen.
++std::atomic<int> g_fullscreen_override{-1};
++
+ win32::GameConfig::Fullscreen FullscreenPolicy() {
+   using F = win32::GameConfig::Fullscreen;
++  if (int o = g_fullscreen_override.load(); o >= 0) return F(o);
+   static const F f = [] {
+     const char* e = Env("FULLSCREEN");
+     if (!e || !*e) return Background() ? F::Window : Game().fullscreen;
+@@ -664,16 +700,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
    return f;
  }
  
@@ -3622,7 +3745,65 @@ index d72bda4..0dd6196 100644
    float d = sdl ? SDL_GetWindowPixelDensity(sdl) : g_desktop_density;
    if (!(d > 0)) d = 1;
    return std::max(int(std::lround(float(px) / d)), 1);
-@@ -858,20 +896,146 @@ void InjectTestFocus() {
+ }
+ 
++// The host window size in points for a client area of cw x ch pixels:
++// ToPoints, shrunk (aspect kept) to fit the display's usable area, so a
++// big game mode or a window scale never opens a window larger than the
++// screen it is on. The presenter scales the frame to the window either way.
++void WindowPoints(SDL_Window* sdl, int cw, int ch, int* pw, int* ph) {
++  *pw = ToPoints(sdl, cw);
++  *ph = ToPoints(sdl, ch);
++  SDL_DisplayID d = sdl ? SDL_GetDisplayForWindow(sdl) : 0;
++  if (!d) d = SDL_GetPrimaryDisplay();
++  SDL_Rect u;
++  if (!d || !SDL_GetDisplayUsableBounds(d, &u) || u.w <= 0 || u.h <= 0) return;
++  gfx::ShrinkToFit(pw, ph, u.w, std::max(u.h - 40, 1));  // 40: the title bar
++}
++int WindowPointsW(SDL_Window* sdl, int cw, int ch) {
++  int w, h;
++  WindowPoints(sdl, cw, ch, &w, &h);
++  return w;
++}
++int WindowPointsH(SDL_Window* sdl, int cw, int ch) {
++  int w, h;
++  WindowPoints(sdl, cw, ch, &w, &h);
++  return h;
++}
++
+ // The screen a window would cover: the display mode in exclusive mode,
+ // else the screen the game sees.
+ void ScreenFor(const Window& w, int* sw, int* sh) {
+@@ -756,10 +840,27 @@ void UpdateFullscreen(uint32_t hwnd) {
+       std::fprintf(stderr, "user32: window %X fullscreen for a %dx%d screen\n", hwnd, sw, sh);
+   } else {
+     SDL_SetWindowFullscreen(sdl, false);
+-    SDL_SetWindowSize(sdl, ToPoints(sdl, cw), ToPoints(sdl, ch));
++    SDL_SetWindowSize(sdl, WindowPointsW(sdl, cw, ch), WindowPointsH(sdl, cw, ch));
+   }
+ }
+ 
++void UpdateFullscreenAll();
++
++// Cmd+F / Ctrl+Cmd+F / Alt+Enter: between a host window and fullscreen.
++// Going fullscreen uses the configured fullscreen policy, or Desktop when
++// that is Window. The swap chain and the game's state are not touched: the
++// presenter follows the drawable and the pointer maps through MapToClient.
++void ToggleFullscreen() {
++  using F = win32::GameConfig::Fullscreen;
++  F next = F::Window;
++  if (FullscreenPolicy() == F::Window)
++    next = Game().fullscreen != F::Window ? Game().fullscreen : F::Desktop;
++  g_fullscreen_override = int(next);
++  std::fprintf(stderr, "user32: fullscreen toggle: %s\n",
++               next == F::Window ? "window" : next == F::Desktop ? "desktop" : "exclusive");
++  UpdateFullscreenAll();
++}
++
+ void UpdateFullscreenAll() {
+   std::vector<uint32_t> hwnds;
+   {
+@@ -858,20 +959,146 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -3773,7 +3954,7 @@ index d72bda4..0dd6196 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +1046,36 @@ void InjectTestInput() {
+@@ -882,82 +1109,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -3880,7 +4061,7 @@ index d72bda4..0dd6196 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1086,11 @@ void InjectTestInput() {
+@@ -968,6 +1149,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -3892,15 +4073,19 @@ index d72bda4..0dd6196 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1016,6 +1139,7 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
-   win.sdl = SDL_CreateWindow(title_utf8.c_str(), ToPoints(nullptr, w), ToPoints(nullptr, h),
+@@ -1013,9 +1199,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
+                           SDL_Window** sdl) {
+   EnsureSdlVideo();
+   Window win;
+-  win.sdl = SDL_CreateWindow(title_utf8.c_str(), ToPoints(nullptr, w), ToPoints(nullptr, h),
++  win.sdl = SDL_CreateWindow(title_utf8.c_str(), WindowPointsW(nullptr, w, h), WindowPointsH(nullptr, w, h),
                               flags | SDL_WINDOW_HIGH_PIXEL_DENSITY | gfx::ChosenWindowFlags());
    if (!win.sdl) return 0;
 +  gfx::SetUpHostWindow(win.sdl);
    win.title = title_utf8;
    win.w = w;
    win.h = h;
-@@ -1086,6 +1210,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1273,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -3923,15 +4108,50 @@ index d72bda4..0dd6196 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1238,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1096,8 +1299,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+     win->mode_h = h;
+     sdl = win->fullscreen ? nullptr : win->sdl;
    }
-   if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
+-  if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
++  if (sdl && w) SDL_SetWindowSize(sdl, WindowPointsW(sdl, w, h), WindowPointsH(sdl, w, h));
    UpdateFullscreen(hwnd);
 +  UpdateHostCursor();
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1292,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1120,11 +1324,26 @@ std::vector<ModeSize> DisplayModeSizes() {
+       {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {3440, 1440},
+       {3840, 2160}};
+   EnsureSdlVideo();
+-  // Never smaller than a 1024x768 desktop, so the classic modes stay.
+-  const int mw = std::max(g_desktop_w, 1024), mh = std::max(g_desktop_h, 768);
+-  std::vector<ModeSize> v{{g_desktop_w, g_desktop_h}};
+-  for (const ModeSize& s : kSizes)
+-    if (s.w <= mw && s.h <= mh) v.push_back(s);
++  std::vector<ModeSize> v;
++  if (!Game().display_modes.empty()) {
++    // The game's own list, up to the desktop's size (never empty: the
++    // smallest entry stays on a desktop smaller than all of them).
++    const auto& dm = Game().display_modes;
++    for (const auto& s : dm)
++      if (s.w <= g_desktop_w && s.h <= g_desktop_h) v.push_back({s.w, s.h});
++    if (v.empty()) {
++      const auto m = *std::min_element(dm.begin(), dm.end(), [](const auto& a, const auto& b) {
++        return int64_t(a.w) * a.h < int64_t(b.w) * b.h;
++      });
++      v.push_back({m.w, m.h});
++    }
++  } else {
++    // Never smaller than a 1024x768 desktop, so the classic modes stay.
++    const int mw = std::max(g_desktop_w, 1024), mh = std::max(g_desktop_h, 768);
++    v.push_back({g_desktop_w, g_desktop_h});
++    for (const ModeSize& s : kSizes)
++      if (s.w <= mw && s.h <= mh) v.push_back(s);
++  }
+   std::sort(v.begin(), v.end(),
+             [](const ModeSize& a, const ModeSize& b) { return a.w != b.w ? a.w < b.w : a.h < b.h; });
+   v.erase(std::unique(v.begin(), v.end(),
+@@ -1151,6 +1370,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -3948,7 +4168,7 @@ index d72bda4..0dd6196 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1365,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1443,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -3957,12 +4177,12 @@ index d72bda4..0dd6196 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,10 +1404,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1482,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
 -    win.sdl = SDL_CreateWindow(AnsiToUtf8(win.title).c_str(), ToPoints(nullptr, cw), ToPoints(nullptr, ch),
-+    win.sdl = SDL_CreateWindow(HostTitle(win.title).c_str(), ToPoints(nullptr, cw), ToPoints(nullptr, ch),
++    win.sdl = SDL_CreateWindow(HostTitle(win.title).c_str(), WindowPointsW(nullptr, cw, ch), WindowPointsH(nullptr, cw, ch),
                                 SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                     gfx::ChosenWindowFlags());
      if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
@@ -3970,7 +4190,7 @@ index d72bda4..0dd6196 100644
    }
    uint32_t hwnd = win.hwnd;
    {
-@@ -1326,6 +1478,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1556,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -3978,7 +4198,16 @@ index d72bda4..0dd6196 100644
    return 1;
  }
  
-@@ -1583,7 +1736,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1461,7 +1692,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
+     // a fullscreen one the screen's.
+     sdl = win->mode_w || win->fullscreen ? nullptr : win->sdl;
+   }
+-  if (sdl && sized) SDL_SetWindowSize(sdl, ToPoints(sdl, cw), ToPoints(sdl, ch));
++  if (sdl && sized) SDL_SetWindowSize(sdl, WindowPointsW(sdl, cw, ch), WindowPointsH(sdl, cw, ch));
+   if (moved || sized) UpdateFullscreen(hwnd);
+   if (sized) Send(hwnd, WM_SIZE, 0, MkLparam(cw, ch));
+   if (moved) Send(hwnd, WM_MOVE, 0, MkLparam(x, y));
+@@ -1583,7 +1814,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -3987,7 +4216,7 @@ index d72bda4..0dd6196 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +1758,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +1836,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -3996,7 +4225,7 @@ index d72bda4..0dd6196 100644
    return 1;
  }
  
-@@ -1734,6 +1887,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +1965,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -4009,7 +4238,7 @@ index d72bda4..0dd6196 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2292,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2370,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -4023,7 +4252,7 @@ index d72bda4..0dd6196 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2453,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2531,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -4048,7 +4277,7 @@ index d72bda4..0dd6196 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2478,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2556,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -4568,6 +4797,108 @@ index 4d70831..dc69851 100644
  std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err);
  // MPEG audio (MP3) through libavcodec.
  std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
+diff --git a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
+index ed0c602..70a403d 100644
+--- a/src/runtime/gfx/d3d9_device.cpp
++++ b/src/runtime/gfx/d3d9_device.cpp
+@@ -390,7 +390,7 @@ class D3D9Device final : public Device {
+     const RECT dst{r.left, r.top, r.right, r.bottom};
+     const int w = r.right - r.left, h = r.bottom - r.top;
+     if (w != swap_w_ || h != swap_h_) dev_->ColorFill(swap_, nullptr, D3DCOLOR_XRGB(0, 0, 0));
+-    const bool same = w == bb_w_ && h == bb_h_;
++    const bool same = IsIntegerScale(bb_w_, bb_h_, r);
+     dev_->StretchRect(front_, nullptr, swap_, &dst, same ? D3DTEXF_POINT : D3DTEXF_LINEAR);
+     dev_->Present(nullptr, nullptr, nullptr, nullptr);
+     NotePresentation({bb_w_, bb_h_, swap_w_, swap_h_, r});
+diff --git a/src/runtime/gfx/device.cpp b/src/runtime/gfx/device.cpp
+index 83e87ce..70f15f7 100644
+--- a/src/runtime/gfx/device.cpp
++++ b/src/runtime/gfx/device.cpp
+@@ -2,6 +2,10 @@
+ 
+ #include "runtime/gfx/device.h"
+ 
++#include <SDL3/SDL_scancode.h>
++
++#include <algorithm>
++#include <cstdio>
+ #include <mutex>
+ 
+ namespace recomp::gfx {
+@@ -22,8 +26,34 @@ Rect FitRect(int src_w, int src_h, int dst_w, int dst_h) {
+   return {x, y, x + int(w), y + int(h)};
+ }
+ 
++bool IsIntegerScale(int src_w, int src_h, const Rect& fit) {
++  const int w = fit.right - fit.left, h = fit.bottom - fit.top;
++  if (src_w <= 0 || src_h <= 0 || w < src_w || h < src_h) return false;
++  return w % src_w == 0 && h % src_h == 0 && w / src_w == h / src_h;
++}
++
++void ShrinkToFit(int* w, int* h, int max_w, int max_h) {
++  if (*w <= 0 || *h <= 0 || max_w <= 0 || max_h <= 0) return;
++  if (*w <= max_w && *h <= max_h) return;
++  const double k = std::min(double(max_w) / *w, double(max_h) / *h);
++  *w = std::max(int(*w * k), 1);
++  *h = std::max(int(*h * k), 1);
++}
++
++bool IsFullscreenToggleChord(int sc, bool alt, bool gui) {
++  if (sc == SDL_SCANCODE_F) return gui;
++  if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) return alt;
++  return false;
++}
++
+ void NotePresentation(const Presentation& p) {
+   std::lock_guard<std::mutex> l(g_present_mu);
++  if (p.out_w != g_present.out_w || p.out_h != g_present.out_h || p.src_w != g_present.src_w ||
++      p.src_h != g_present.src_h)
++    std::fprintf(stderr, "gfx: presenting %dx%d into %dx%d at %d,%d %dx%d (%s)\n", p.src_w, p.src_h,
++                 p.out_w, p.out_h, p.rect.left, p.rect.top, p.rect.right - p.rect.left,
++                 p.rect.bottom - p.rect.top,
++                 IsIntegerScale(p.src_w, p.src_h, p.rect) ? "nearest" : "linear");
+   g_present = p;
+ }
+ 
+diff --git a/src/runtime/gfx/device.h b/src/runtime/gfx/device.h
+index be6084b..74b740d 100644
+--- a/src/runtime/gfx/device.h
++++ b/src/runtime/gfx/device.h
+@@ -514,6 +514,21 @@ class Device {
+ // system maps the pointer back through it.
+ Rect FitRect(int src_w, int src_h, int dst_w, int dst_h);
+ 
++// Whether a src_w x src_h frame shown in `fit` (FitRect's result) is
++// scaled by a whole factor, 1 included: then nearest-neighbour sampling
++// keeps every texel a square block of pixels (a crisp picture, 800x600 on
++// a 2x display); any other factor is filtered linearly.
++bool IsIntegerScale(int src_w, int src_h, const Rect& fit);
++
++// Shrinks *w x *h, keeping its aspect, until it fits max_w x max_h (a
++// window larger than the screen it opens on); never enlarges, never
++// below 1 x 1.
++void ShrinkToFit(int* w, int* h, int max_w, int max_h);
++
++// The host's own "toggle fullscreen" chords, which the game never sees:
++// Cmd+F and Ctrl+Cmd+F (macOS), Alt+Enter. `sc` is an SDL_Scancode.
++bool IsFullscreenToggleChord(int sc, bool alt, bool gui);
++
+ // The last frame any device showed, in pixels: the frame's size, the
+ // output's (swap chain) and FitRect's result. Zeros before the first.
+ struct Presentation {
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index d85a688..cb8699e 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -2610,7 +2610,7 @@ void r_color0(inout vec4 c) {
+       SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &t, 1, nullptr));
+       b.load_op = SDL_GPU_LOADOP_LOAD;
+     }
+-    b.filter = (w == bb_w_ && h == bb_h_) ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
++    b.filter = IsIntegerScale(bb_w_, bb_h_, r) ? SDL_GPU_FILTER_NEAREST : SDL_GPU_FILTER_LINEAR;
+     SDL_BlitGPUTexture(cmd, &b);
+     NotePresentation({bb_w_, bb_h_, int(sw), int(sh), r});
+   }
 diff --git a/src/runtime/gfx/host_window.cpp b/src/runtime/gfx/host_window.cpp
 new file mode 100644
 index 0000000..b411779
@@ -5113,10 +5444,23 @@ index facea14..10a82b6 100644
  [[gnu::always_inline]] inline uint64_t StoreF64D(double x) { return std::bit_cast<uint64_t>(x); }
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 6b469a2..e923b44 100644
+index 6b469a2..9a4c46a 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -152,4 +152,13 @@ if(RECOMP_HOST)
+@@ -145,6 +145,12 @@ if(RECOMP_HOST)
+   set_tests_properties(gfx_program PROPERTIES SKIP_RETURN_CODE 77
+                        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
+ 
++# present_geometry_test: FitRect, integer-scale filter choice, window
++# shrink-to-fit and the fullscreen chords (no window needed).
++  add_executable(present_geometry_test present_geometry_test.cpp)
++  target_link_libraries(present_geometry_test PRIVATE recomp_gfx recomp_log)
++  add_test(NAME present_geometry COMMAND present_geometry_test)
++
+ # gfx_ff_test: explicit fixed-function draws (DrawFf) against the
+ # stateful ones on SDL_GPU; skipped without a Vulkan device.
+   add_executable(gfx_ff_test gfx_ff_test.cpp)
+@@ -152,4 +158,13 @@ if(RECOMP_HOST)
    add_test(NAME gfx_ff COMMAND gfx_ff_test)
    set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
@@ -5359,6 +5703,63 @@ index 0000000..0d9155c
 +  SDL_DestroyWindow(w);
 +  SDL_Quit();
 +  return fails ? 1 : 0;
++}
+diff --git a/tests/present_geometry_test.cpp b/tests/present_geometry_test.cpp
+new file mode 100644
+index 0000000..468bfe2
+--- /dev/null
++++ b/tests/present_geometry_test.cpp
+@@ -0,0 +1,51 @@
++// Presentation geometry: FitRect, the integer-scale filter choice, the
++// window shrink-to-fit and the fullscreen chords.
++
++#include <SDL3/SDL_scancode.h>
++
++#include <cstdio>
++
++#include "runtime/gfx/device.h"
++
++using namespace recomp::gfx;
++
++static int g_fail = 0;
++#define CHECK(c)                                                  \
++  do {                                                            \
++    if (!(c)) {                                                   \
++      std::printf("FAIL line %d: %s\n", __LINE__, #c);            \
++      g_fail++;                                                   \
++    }                                                             \
++  } while (0)
++
++int main() {
++  // 800x600 on a 1600x1200 drawable: 2x, crisp.
++  CHECK(IsIntegerScale(800, 600, FitRect(800, 600, 1600, 1200)));
++  CHECK(IsIntegerScale(800, 600, FitRect(800, 600, 800, 600)));
++  // 2x with bars (a 16:9 display): still whole.
++  CHECK(IsIntegerScale(800, 600, FitRect(800, 600, 3024, 1200)));
++  // Not whole: 1.64x on a 3024x1964 drawable, 1.5x, a shrink.
++  CHECK(!IsIntegerScale(1600, 1200, FitRect(1600, 1200, 3024, 1964)));
++  CHECK(!IsIntegerScale(800, 600, FitRect(800, 600, 1200, 900)));
++  CHECK(!IsIntegerScale(1600, 1200, FitRect(1600, 1200, 800, 600)));
++  CHECK(!IsIntegerScale(0, 0, {0, 0, 10, 10}));
++
++  int w = 1600, h = 1200;
++  ShrinkToFit(&w, &h, 1512, 950);
++  CHECK(h == 950 && w == 1266);
++  w = 800; h = 600;
++  ShrinkToFit(&w, &h, 1512, 950);
++  CHECK(w == 800 && h == 600);
++  w = 1920; h = 1080;
++  ShrinkToFit(&w, &h, 1000, 1000);
++  CHECK(w == 1000 && h == 562);
++
++  CHECK(IsFullscreenToggleChord(SDL_SCANCODE_F, false, true));
++  CHECK(!IsFullscreenToggleChord(SDL_SCANCODE_F, true, false));
++  CHECK(IsFullscreenToggleChord(SDL_SCANCODE_RETURN, true, false));
++  CHECK(!IsFullscreenToggleChord(SDL_SCANCODE_RETURN, false, true));
++  CHECK(!IsFullscreenToggleChord(SDL_SCANCODE_G, true, true));
++
++  if (!g_fail) std::printf("OK\n");
++  return g_fail ? 1 : 0;
 +}
 diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
 index b670495..d2e4259 100644

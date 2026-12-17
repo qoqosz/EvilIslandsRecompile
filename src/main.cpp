@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 #include "runtime/log.h"
 #include "win32/process.h"
@@ -53,9 +54,35 @@ int main(int argc, char** argv) {
   if (const char* t = std::getenv("EVILISLANDS_TRACE")) recomp::g_trace = *t && *t != '0';
   game.guest_dir = "C:\\Program Files (x86)\\Evil Islands";
   game.exe_name = "game.exe";
-  game.fullscreen = recomp::win32::GameConfig::Fullscreen::Window;
-  // 800x600 points on any display (a 1600x1200-pixel window on Retina).
+  // The game runs borderless fullscreen on the desktop, its frame
+  // letterboxed (aspect kept); Cmd+F / Alt+Enter toggles a window.
+  // EVILISLANDS_FULLSCREEN=window|desktop|exclusive overrides this;
+  // automated runs (EVILISLANDS_BACKGROUND) stay windowed.
+  game.fullscreen = recomp::win32::GameConfig::Fullscreen::Desktop;
+  // A window is the game's size in points on any display (800x600 points
+  // is a 1600x1200-pixel window on Retina), shrunk to fit the screen.
   game.window_scale = 1.0f;
+  // The resolutions offered to the game (DirectDraw EnumDisplayModes):
+  // checked in the menu and in play. Widescreen sizes render with a wider
+  // view; the HUD stretches to the screen's edges.
+  for (auto [w, h] : {std::pair{800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}, {1920, 1440},
+                      {1280, 720}, {1280, 800}, {1440, 900}, {1600, 900}, {1680, 1050},
+                      {1920, 1080}, {1920, 1200}, {2560, 1440}})
+    game.display_modes.push_back({w, h});
+  // EVILISLANDS_RESOLUTION=WxH sets the game's VideoResolution (saved in the
+  // registry file like any in-game change); unset, the registry's value wins.
+  if (const char* r = std::getenv("EVILISLANDS_RESOLUTION"); r && *r) {
+    int w = 0, h = 0;
+    char tail = 0;
+    if (std::sscanf(r, "%dx%d%c", &w, &h, &tail) != 2 || w < 640 || h < 480 || w > 7680 ||
+        h > 4320) {
+      std::fprintf(stderr, "EVILISLANDS_RESOLUTION=%s: expected WxH, 640x480 up to 7680x4320\n", r);
+      return 2;
+    }
+    game.registry_override.push_back(
+        {"HKCU\\Software\\Nival Interactive\\EvilIslands\\General Settings", "VideoResolution",
+         std::to_string(w) + "x" + std::to_string(h)});
+  }
   game.window_title = "Evil Islands";  // the game leaves its window untitled
   game.max_fps = 60;
 
