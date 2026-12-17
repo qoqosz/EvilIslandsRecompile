@@ -159,9 +159,14 @@
   for quick prototyping (`build/`, -O0 -g); `build-rel/` stays
   RelWithDebInfo (-O2 -g, optimized) for actual gameplay and perf checks.
   Both rebuilt after the HLE/camera changes.
-- Scripted input check `check_camera_volume.py`: wheel zoom, right-button drag
-  camera rotation (relative `move` while right held), Options Dźwięk music
-  slider drag. `TEST_INPUT wheel up|down` added for this.
+- Scripted input check `check_camera_volume.py` (explicit `shot` markers, no
+  frame-mtime timing): edge pan + double-click portrait recentre, wheel zoom,
+  right-button drag camera rotation (relative `move` while right held),
+  Options Dźwięk music slider drag. `TEST_INPUT wheel up|down` and
+  `doubleclick [left|right]` added for this. Passes on build and build-rel.
+- `tools/check_unimplemented.py`: 98 unimplemented lifted sites live in 77
+  functions that no lifted function calls directly (Ghidra catalog false
+  starts/data); fatal only via an indirect call to those addresses.
 - Tutorial combat/loot scripted-drive notes in HANDOVER (pause+hover sword,
   loot cursor hand, quick save saveq after first wolf cub).
 
