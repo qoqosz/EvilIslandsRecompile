@@ -1,3 +1,24 @@
+diff --git a/cmake/host.cmake b/cmake/host.cmake
+index e30b55d..4e3ad30 100644
+--- a/cmake/host.cmake
++++ b/cmake/host.cmake
+@@ -53,6 +53,7 @@ add_library(recomp_gfx SHARED
+   src/runtime/gfx/device.cpp
+   src/runtime/gfx/present.cpp
+   src/runtime/gfx/gpu_device.cpp
++  src/runtime/gfx/host_window.cpp
+   src/runtime/gfx/shader_compile.cpp)
+ target_include_directories(recomp_gfx PUBLIC src)
+ target_compile_features(recomp_gfx PUBLIC cxx_std_20)
+@@ -67,6 +68,8 @@ if(APPLE)
+   find_package(spirv_cross_glsl CONFIG REQUIRED)
+   find_package(spirv_cross_msl CONFIG REQUIRED)
+   target_link_libraries(recomp_gfx PRIVATE spirv-cross-msl)
++  # Window chrome through the Objective-C runtime (gfx/host_window.cpp).
++  target_link_libraries(recomp_gfx PRIVATE objc)
+ endif()
+ # SDL_GPU's shaders, one GLSL source per stage (gfx/shaders): glslang
+ # compiles it to SPIR-V for Vulkan; for Metal, SPIRV-Cross turns a build
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
 index c8e55e3..c68bf6e 100644
 --- a/platforms/win32/CMakeLists.txt
@@ -3485,7 +3506,7 @@ index 4aa597a..554272d 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..d892937 100644
+index d72bda4..0dd6196 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,6 +26,7 @@
@@ -3833,7 +3854,15 @@ index d72bda4..d892937 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1086,6 +1209,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1016,6 +1139,7 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
+   win.sdl = SDL_CreateWindow(title_utf8.c_str(), ToPoints(nullptr, w), ToPoints(nullptr, h),
+                              flags | SDL_WINDOW_HIGH_PIXEL_DENSITY | gfx::ChosenWindowFlags());
+   if (!win.sdl) return 0;
++  gfx::SetUpHostWindow(win.sdl);
+   win.title = title_utf8;
+   win.w = w;
+   win.h = h;
+@@ -1086,6 +1210,22 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -3856,7 +3885,7 @@ index d72bda4..d892937 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1098,6 +1237,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1098,6 +1238,7 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    }
    if (sdl && w) SDL_SetWindowSize(sdl, ToPoints(sdl, w), ToPoints(sdl, h));
    UpdateFullscreen(hwnd);
@@ -3864,7 +3893,7 @@ index d72bda4..d892937 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1151,6 +1291,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1292,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -3881,7 +3910,7 @@ index d72bda4..d892937 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1364,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1365,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -3890,7 +3919,7 @@ index d72bda4..d892937 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,7 +1403,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1404,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
@@ -3899,7 +3928,11 @@ index d72bda4..d892937 100644
                                 SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                     gfx::ChosenWindowFlags());
      if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
-@@ -1326,6 +1476,7 @@ HLE("user32.dll", DestroyWindow, 1) {
++    gfx::SetUpHostWindow(win.sdl);
+   }
+   uint32_t hwnd = win.hwnd;
+   {
+@@ -1326,6 +1478,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -3907,7 +3940,7 @@ index d72bda4..d892937 100644
    return 1;
  }
  
-@@ -1583,7 +1734,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +1736,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -3916,7 +3949,7 @@ index d72bda4..d892937 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +1756,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +1758,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -3925,7 +3958,7 @@ index d72bda4..d892937 100644
    return 1;
  }
  
-@@ -1734,6 +1885,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +1887,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -3938,7 +3971,7 @@ index d72bda4..d892937 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2290,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2292,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -3952,7 +3985,7 @@ index d72bda4..d892937 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2451,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2453,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -3977,7 +4010,7 @@ index d72bda4..d892937 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2476,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2478,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -4497,6 +4530,80 @@ index 4d70831..dc69851 100644
  std::unique_ptr<Source> MakeWavSource(Bytes data, std::string* err);
  // MPEG audio (MP3) through libavcodec.
  std::unique_ptr<Source> MakeMp3Source(Bytes data, std::string* err);
+diff --git a/src/runtime/gfx/host_window.cpp b/src/runtime/gfx/host_window.cpp
+new file mode 100644
+index 0000000..b411779
+--- /dev/null
++++ b/src/runtime/gfx/host_window.cpp
+@@ -0,0 +1,68 @@
++// Host window chrome for game windows (gfx/present.h, SetUpHostWindow).
++
++#include <SDL3/SDL.h>
++
++#include "runtime/gfx/present.h"
++#include "runtime/log.h"
++
++#if defined(__APPLE__)
++#include <objc/message.h>
++#include <objc/runtime.h>
++#endif
++
++namespace recomp::gfx {
++
++#if defined(__APPLE__)
++namespace {
++
++// AppKit's window corner radii (macOS 26 and later): NSWindow keeps one
++// radius per corner in an NSViewCornerRadii and shapes the window by
++// them. There is no public setter; these are the private methods AppKit
++// itself uses, looked up at run time so that a system without them only
++// keeps its default corners.
++SEL Sel(const char* name) { return sel_registerName(name); }
++
++bool Responds(id obj, SEL sel) { return obj && class_respondsToSelector(object_getClass(obj), sel); }
++
++double RadiusOf(id radii, const char* corner) {
++  return reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(radii, Sel(corner));
++}
++
++void SquareBottomCorners(SDL_Window* w) {
++  id win = static_cast<id>(SDL_GetPointerProperty(SDL_GetWindowProperties(w),
++                                                  SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr));
++  Class radii_class = objc_getClass("NSViewCornerRadii");
++  const SEL get = Sel("_effectiveCornerRadii"), set = Sel("_setCornerRadii:");
++  const SEL init = Sel("initWithTopLeft:topRight:bottomLeft:bottomRight:");
++  if (!win) return;  // not a Cocoa window (SDL's offscreen driver)
++  if (!radii_class || !Responds(win, get) || !Responds(win, set) ||
++      !class_respondsToSelector(radii_class, init)) {
++    static bool warned = false;
++    if (!warned) WarnF("window: this macOS has no per-corner window radii; bottom corners stay rounded\n");
++    warned = true;
++    return;
++  }
++  id cur = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(win, get);
++  if (!Responds(cur, Sel("topLeft")) || !Responds(cur, Sel("topRight"))) return;
++  // The top corners keep the system's radius (they are on the title
++  // bar); the bottom ones, which would cut into the frame, go square.
++  const double tl = RadiusOf(cur, "topLeft"), tr = RadiusOf(cur, "topRight");
++  id alloc = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(reinterpret_cast<id>(radii_class), Sel("alloc"));
++  id radii = reinterpret_cast<id (*)(id, SEL, double, double, double, double)>(objc_msgSend)(
++      alloc, init, tl, tr, 0.0, 0.0);
++  if (!radii) return;
++  reinterpret_cast<void (*)(id, SEL, id)>(objc_msgSend)(win, set, radii);
++  reinterpret_cast<void (*)(id, SEL)>(objc_msgSend)(radii, Sel("release"));
++}
++
++}  // namespace
++#endif
++
++void SetUpHostWindow(SDL_Window* w) {
++  if (!w) return;
++#if defined(__APPLE__)
++  SquareBottomCorners(w);
++#endif
++}
++
++}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
 index 7506145..5a36e87 100644
 --- a/src/runtime/gfx/present.cpp
@@ -4608,10 +4715,10 @@ index 7506145..5a36e87 100644
    // <ID>_HITCH=ms: report frames that took longer than that.
    static const double hitch_ms = [] {
 diff --git a/src/runtime/gfx/present.h b/src/runtime/gfx/present.h
-index 21b7d41..e60ffb8 100644
+index 21b7d41..a73650b 100644
 --- a/src/runtime/gfx/present.h
 +++ b/src/runtime/gfx/present.h
-@@ -10,12 +10,21 @@
+@@ -10,18 +10,34 @@
  
  #include <cstdint>
  #include <memory>
@@ -4633,6 +4740,19 @@ index 21b7d41..e60ffb8 100644
  
  // The backend every graphics front end uses: <ID>_GFX=d3d9 or gpu; by
  // default SDL_GPU.
+ Backend ChosenBackend();
+ // SDL_CreateWindow flags the backend needs on top-level windows.
+ uint64_t ChosenWindowFlags();
++// Host window chrome for a top-level window just made with
++// ChosenWindowFlags(); main thread, once per window. On macOS the
++// window's bottom corners are made square, so the system's rounded
++// window corners do not cut into the frame (the top ones are on the
++// title bar and keep the system's radius); it lasts through style, size
++// and fullscreen changes. Elsewhere it does nothing.
++void SetUpHostWindow(SDL_Window* w);
+ // Creates the device for `w` on ChosenBackend(); fatal if that fails.
+ std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w);
+ 
 diff --git a/src/x86/ctx.h b/src/x86/ctx.h
 index 0344e09..49f4132 100644
 --- a/src/x86/ctx.h
@@ -4758,6 +4878,24 @@ index 0000000..1a26633
 +}
 +
 +}  // namespace recomp::mmx
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 6b469a2..e923b44 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -152,4 +152,13 @@ if(RECOMP_HOST)
+   add_test(NAME gfx_ff COMMAND gfx_ff_test)
+   set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
+                        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
++
++# host_window_test: gfx::SetUpHostWindow's square bottom corners on a
++# real Cocoa window; skipped without a window server.
++  if(APPLE)
++    add_executable(host_window_test host_window_test.cpp)
++    target_link_libraries(host_window_test PRIVATE recomp_gfx objc)
++    add_test(NAME host_window COMMAND host_window_test)
++    set_tests_properties(host_window PROPERTIES SKIP_RETURN_CODE 77)
++  endif()
+ endif()
 diff --git a/tests/audio_source_test.cpp b/tests/audio_source_test.cpp
 index 9de9a9d..3db32ee 100644
 --- a/tests/audio_source_test.cpp
@@ -4914,6 +5052,80 @@ index 9de9a9d..3db32ee 100644
    const size_t page = size_t(sysconf(_SC_PAGESIZE));
    auto* map = static_cast<uint8_t*>(
        mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+diff --git a/tests/host_window_test.cpp b/tests/host_window_test.cpp
+new file mode 100644
+index 0000000..0d9155c
+--- /dev/null
++++ b/tests/host_window_test.cpp
+@@ -0,0 +1,68 @@
++// gfx::SetUpHostWindow on macOS: a titled SDL window's bottom corners
++// become square and its top ones keep the system's radius, as AppKit
++// reports them (NSWindow's effective per-corner radii). Exits 77 (skip)
++// without a window server or on a macOS without per-corner radii.
++
++#include <SDL3/SDL.h>
++#include <objc/message.h>
++#include <objc/runtime.h>
++
++#include <cstdio>
++
++#include "runtime/gfx/present.h"
++
++namespace {
++
++id Send(id obj, const char* sel) {
++  return reinterpret_cast<id (*)(id, SEL)>(objc_msgSend)(obj, sel_registerName(sel));
++}
++double Radius(id radii, const char* corner) {
++  return reinterpret_cast<double (*)(id, SEL)>(objc_msgSend)(radii, sel_registerName(corner));
++}
++bool Responds(id obj, const char* sel) {
++  return obj && class_respondsToSelector(object_getClass(obj), sel_registerName(sel));
++}
++
++}  // namespace
++
++int main() {
++  if (!SDL_Init(SDL_INIT_VIDEO)) {
++    std::printf("SKIP: no video (%s)\n", SDL_GetError());
++    return 77;
++  }
++  SDL_Window* w = SDL_CreateWindow("host_window_test", 320, 240,
++                                   SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
++  if (!w) {
++    std::printf("SKIP: no window (%s)\n", SDL_GetError());
++    return 77;
++  }
++  id win = static_cast<id>(SDL_GetPointerProperty(SDL_GetWindowProperties(w),
++                                                  SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr));
++  if (!Responds(win, "_effectiveCornerRadii") || !objc_getClass("NSViewCornerRadii")) {
++    std::printf("SKIP: no per-corner window radii on this macOS\n");
++    return 77;
++  }
++  id before = Send(win, "_effectiveCornerRadii");
++  const double top_l = Radius(before, "topLeft"), top_r = Radius(before, "topRight");
++  const double bottom = Radius(before, "bottomLeft");
++  recomp::gfx::SetUpHostWindow(w);
++  // Through a style change too (SDL changes it for fullscreen and borders).
++  SDL_SetWindowResizable(w, true);
++  id after = Send(win, "_effectiveCornerRadii");
++  int fails = 0;
++  auto check = [&](const char* what, double got, double want) {
++    if (got != want) {
++      std::printf("FAIL: %s radius %g, want %g\n", what, got, want);
++      ++fails;
++    }
++  };
++  check("bottom-left", Radius(after, "bottomLeft"), 0);
++  check("bottom-right", Radius(after, "bottomRight"), 0);
++  check("top-left", Radius(after, "topLeft"), top_l);
++  check("top-right", Radius(after, "topRight"), top_r);
++  if (!fails)
++    std::printf("OK: bottom corners %g -> 0, top corners kept at %g/%g\n", bottom, top_l, top_r);
++  SDL_DestroyWindow(w);
++  SDL_Quit();
++  return fails ? 1 : 0;
++}
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
 index 386100c..ff8a954 100644
 --- a/tools/lifter_x86/emit.cpp

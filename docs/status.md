@@ -169,6 +169,18 @@
   starts/data); fatal only via an indirect call to those addresses.
 - Tutorial combat/loot scripted-drive notes in HANDOVER (pause+hover sword,
   loot cursor hand, quick save saveq after first wolf cub).
+- macOS window: bottom corners square (`gfx::SetUpHostWindow`, AppKit
+  per-corner radii), top corners keep the system radius on the title bar;
+  SwARc test `host_window_test`.
+- Performance assessment (build-rel, M1 Pro, 800x600, 60 fps): ~0.69 of
+  one core (~11.5 ms CPU per frame, all on the game's main thread), GPU
+  ~10-15% above the desktop baseline. Main thread: ~44% lifted game
+  logic, ~21% the game's software T&L (3dfpfpu.dll GetTLPipeline: draws
+  are pre-transformed XYZRHW, FVF 0x1C4), ~21% exact x87 model (mostly
+  FIST through SoftFloat, 8% TLS lookups), ~7% a GPU readback stall each
+  frame (software cursor save-under Blt from the back buffer), ~6% other
+  HLE. ~214 draws/frame. Uncapped is still 60 (Metal has no mailbox;
+  presents are tied to the 60 Hz display).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
@@ -190,6 +202,10 @@
   character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
 ## Next step
+- CPU footprint (in order): exact FIST fast path in the x87 model (and
+  fewer SoftFloat TLS lookups); remove the per-frame cursor readback
+  stall; native replacement of the software T&L pipeline. Then more
+  resolutions and fullscreen.
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
 - Continue the tutorial with `tools/ei_drive.sh` toward its people
