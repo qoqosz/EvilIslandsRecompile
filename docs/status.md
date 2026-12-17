@@ -223,6 +223,19 @@
   cost CPU per pixel; a single SIGSEGV at 1920x1080 start-up was seen once in
   ~4 runs and not reproduced (not shown to be resolution related).
 
+- Text descenders (y, j, p, ę) no longer clipped at high resolutions. The
+  game scales its fonts with the resolution and draws each line into a rect
+  about |lfHeight| tall without DT_NOCLIP. GDI clipping now widens a rect
+  shorter than one font cell to the cell (a deliberate deviation from strict
+  GDI, see gdi_metrics.h). lfHeight follows the Windows sign rule, and
+  GetTextMetricsA/GetCharWidthA report the selected font's real metrics.
+  Check: check_text_descenders (800x600 and 1280x800).
+- Double clicks follow Windows' rules (same button, window, 500 ms, ±2 px; the
+  completing press starts a new sequence) instead of SDL's running click
+  count. "Click a row, then double-click it" was misdetected, which likely
+  broke key rebinding (double-click a binding, it turns red, press a key).
+  Not confirmed with a real mouse. Check: check_keymap.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
@@ -246,6 +259,8 @@
   character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
 ## Next step
+- Crash entering the village from the tutorial area (quicksave saveq):
+  PLAN.md task 1.
 - CPU footprint: the remaining main-thread time is the game's own code
   (~60%), HLE (~18%: Blt, Flip, GDI text) and native T&L (~14%); next the
   cheaper HLE wins (GDI text caching, per-pixel Blt loops). The
