@@ -4,8 +4,9 @@ project(EvilIslands VERSION 0.0.1 LANGUAGES C CXX)  # the one place the project 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Default to Debug for quick prototyping; configure a separate release build
-# (build-rel/, -DCMAKE_BUILD_TYPE=RelWithDebInfo) for actual gameplay.
+# Use the presets (CMakePresets.json): `cmake --preset release` configures
+# build/release (RelWithDebInfo, for gameplay), `--preset debug` build/debug.
+# A bare configure defaults to Debug.
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
@@ -55,7 +56,7 @@ target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOUR
                            EI_ANALYSIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/analysis/swarc")
 target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink recomp_dsound recomp_d3d7 recomp_dinput recomp_dmusic)
 
-# `cmake --build <dir> --target app` builds "Evil Islands.app" in the build
+# `cmake --build --preset app` (build/release) builds "Evil Islands.app" in the build
 # dir: self-contained (dylibs in Contents/Frameworks), ad-hoc signed, the
 # icon taken from the user's own game.exe (see docs/app_bundle.md).
 if(APPLE)

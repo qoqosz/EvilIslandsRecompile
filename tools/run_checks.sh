@@ -1,18 +1,19 @@
 #!/bin/bash
 # Run the regression checks.
-#   tools/run_checks.sh [--build-rel] [--no-game]
-# --build-rel runs the game against build-rel/ instead of build/; EI_BUILD_DIR=<dir>
-# picks any other build dir.
+#   tools/run_checks.sh [--release|--debug] [--no-game]
+# Default --release (build/release/); --debug uses build/debug/. --build-rel is
+# an alias of --release. EI_BUILD_DIR=<dir> picks any other build dir.
 # --no-game skips the slower checks that launch the game.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="${EI_BUILD_DIR:-build}"
+BUILD="${EI_BUILD_DIR:-build/release}"
 GAME=1
 for a in "$@"; do
   case "$a" in
-    --build-rel) BUILD="build-rel" ;;
+    --release|--build-rel) BUILD="build/release" ;;
+    --debug) BUILD="build/debug" ;;
     --no-game) GAME=0 ;;
-    *) echo "usage: $0 [--build-rel] [--no-game]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--release|--debug] [--no-game]" >&2; exit 2 ;;
   esac
 done
 export EI_BUILD_DIR="$BUILD"

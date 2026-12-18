@@ -20,7 +20,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 D="${EI_DRIVE_DIR:-${TMPDIR:-/tmp}/ei_drive}"
 IN="$D/input.txt"
 PIDF="$D/pid"
-BUILD="${EI_BUILD_DIR:-$ROOT/build}"
+BUILD="${EI_BUILD_DIR:-$ROOT/build/release}"
 [ "${BUILD#/}" = "$BUILD" ] && BUILD="$ROOT/$BUILD"
 
 case "${1:-}" in
@@ -36,7 +36,7 @@ start)
   if [ -n "${2:-}" ]; then cp "$2" "$IN"; else : > "$IN"; fi
   cd "$BUILD" || exit 1
   EVILISLANDS_BACKGROUND=1 EVILISLANDS_TEST_INPUT="$IN" EVILISLANDS_TEST_INPUT_FOLLOW=1 \
-    EVILISLANDS_SHOT_DIR="$D/shots" nohup ./evilislands ../original > "$D/log.txt" 2>&1 &
+    EVILISLANDS_SHOT_DIR="$D/shots" nohup ./evilislands "$ROOT/original" > "$D/log.txt" 2>&1 &
   echo $! > "$PIDF"
   python3 -c 'import time; print(time.time())' > "$D/t0"
   if [ -n "${2:-}" ]; then grep -v '^\s*#' "$2" > "$D/replay.txt"; else : > "$D/replay.txt"; fi
@@ -73,7 +73,7 @@ stop)
     kill "$P" 2>/dev/null; sleep 1; kill -9 "$P" 2>/dev/null
     rm -f "$PIDF"
   fi
-  pgrep -fl "evilislands ../original" || echo "stopped: no game process left"
+  pgrep -fl "evilislands $ROOT/original" || echo "stopped: no game process left"
   ;;
 *)
   sed -n '2,15p' "$0"

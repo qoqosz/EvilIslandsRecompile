@@ -2,11 +2,9 @@ original/
 generated/
 .venv/
 build/
-build-rel/
 *.o
 *.a
 *.dylib
 .DS_Store
 SwARc/
 __pycache__/
-build-*/

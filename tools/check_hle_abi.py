@@ -50,7 +50,7 @@ def main():
     if a.dump:
         dump = Path(a.dump).read_text()
     else:
-        exe = ROOT / os.environ.get("EI_BUILD_DIR", "build") / "evilislands"
+        exe = ROOT / os.environ.get("EI_BUILD_DIR", "build/release") / "evilislands"
         if not exe.exists():
             print(f"{exe} not built"); return 1
         dump = subprocess.run([str(exe), "--dump-hle"], capture_output=True, text=True, check=True).stdout

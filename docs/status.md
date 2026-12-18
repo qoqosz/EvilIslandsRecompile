@@ -170,28 +170,30 @@
 - Frame cap: `GameConfig::max_fps = 60` (SwARc `gfx::SetFrameLimit`, in
   the shared present path; `EVILISLANDS_MAX_FPS=<fps>`, 0 = none).
   `check_exit.py` verifies it at 25 fps.
-- Performance: `build/` (no build type) runs ~42 fps in the menu and
-  tutorial; `build-rel/` (`-DCMAKE_BUILD_TYPE=RelWithDebInfo`) holds a
+- Performance: `build/debug` runs ~42 fps in the menu and
+  tutorial; `build/release` (RelWithDebInfo) holds a
   steady 60 fps (median 16.7 ms, display-limited). The difference is that
   SwARc gives `-O2` to lifted code/x87/coremath/some gfx but everything
   else (dispatcher, Win32/d3d7 HLE, most of `gpu_device.cpp`) was `-O0`.
   Optimised profile (main thread): ~64% lifted game code, ~18% x87 +
   SoftFloat TLS (`StoreIntValue` FIST/FISTP), ~6% GPU in-flight throttle.
-- `tools/run_checks.sh [--build-rel] [--no-game]` runs all regression
+- `tools/run_checks.sh [--release|--debug] [--no-game]` runs all regression
   checks (instant: `test_mmx.py`, `check_hle.py`, `eisave/check_formats.py`;
   game: `check_exit`, `check_music`, `check_cursor`, `check_gdi_text`,
   `check_scene_render`, `check_hero_move`, `check_spells_save`,
   `check_camera_volume`). The build dir is selected with `EI_BUILD_DIR`
-  (default `build`).
-- Build types: root `CMakeLists.txt` now defaults `CMAKE_BUILD_TYPE=Debug`
-  for quick prototyping (`build/`, -O0 -g); `build-rel/` stays
-  RelWithDebInfo (-O2 -g, optimized) for actual gameplay and perf checks.
-  Both rebuilt after the HLE/camera changes.
+  (default `build/release`).
+- Build dirs (CMakePresets.json): `build/debug` (Debug, -O0 -g) for quick
+  prototyping; `build/release` (RelWithDebInfo, -O2 -g) for gameplay and perf
+  checks. `cmake --preset release && cmake --build --preset release`
+  (`--preset debug` likewise; `cmake --build --preset app` makes
+  `build/release/Evil Islands.app`). Run: `cd build/release && ./evilislands
+  ../../original`.
 - Scripted input check `check_camera_volume.py` (explicit `shot` markers, no
   frame-mtime timing): edge pan + double-click portrait recentre, wheel zoom,
   right-button drag camera rotation (relative `move` while right held),
   Options Dźwięk music slider drag. `TEST_INPUT wheel up|down` and
-  `doubleclick [left|right]` added for this. Passes on build and build-rel.
+  `doubleclick [left|right]` added for this. Passes on debug and release.
 - `tools/check_unimplemented.py`: 98 unimplemented lifted sites live in 77
   functions that no lifted function calls directly (Ghidra catalog false
   starts/data); fatal only via an indirect call to those addresses.
@@ -200,7 +202,7 @@
 - macOS window: bottom corners square (`gfx::SetUpHostWindow`, AppKit
   per-corner radii), top corners keep the system radius on the title bar;
   SwARc test `host_window_test`.
-- Performance assessment (build-rel, M1 Pro, 800x600, 60 fps): ~0.69 of
+- Performance assessment (release build, M1 Pro, 800x600, 60 fps): ~0.69 of
   one core (~11.5 ms CPU per frame, all on the game's main thread), GPU
   ~10-15% above the desktop baseline. Main thread: ~44% lifted game
   logic, ~21% the game's software T&L (3dfpfpu.dll GetTLPipeline: draws

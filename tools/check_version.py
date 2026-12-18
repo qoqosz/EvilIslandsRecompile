@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
 BOX = (660, 470, 800, 510)  # the label, in a 800x600 frame
 
 

@@ -30,7 +30,7 @@ import time
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
 RATE = 44100
 WIN = RATE // 200          # 5 ms
 SEG_S = 5                  # seconds of music compared

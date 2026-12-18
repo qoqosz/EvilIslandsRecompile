@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build"))
+BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
 
 # resolution -> (input script, text box x range, y range); pointer coordinates
 # are window points (guest pixels / 2 on a Retina host, so scripts are per mode).

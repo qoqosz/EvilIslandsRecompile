@@ -19,11 +19,10 @@ fit. `tools/check_version.py` checks the result.
 ## App bundle
 
 ```sh
-cmake -S . -B build-app -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DRECOMP_LLVM_ROOT=/opt/homebrew/opt/llvm@22
-cmake --build build-app --target app
-open "build-app/Evil Islands.app"
-tools/check_app_bundle.py build-app/"Evil Islands.app"   # or EI_BUILD_DIR=build-app tools/run_checks.sh
+cmake --preset release
+cmake --build --preset app
+open "build/release/Evil Islands.app"
+tools/check_app_bundle.py "build/release/Evil Islands.app"   # also part of tools/run_checks.sh
 ```
 
 `cmake/make_app_bundle.py` copies the executable to `Contents/MacOS`, every
