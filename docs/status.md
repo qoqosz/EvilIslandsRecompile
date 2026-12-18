@@ -338,6 +338,17 @@
   `cmake --build --preset dmg` packs the app with an Applications link
   (`cmake/make_dmg.py`), then verifies, mounts and checks the signature.
   docs/app_bundle.md.
+- Polish letters in typed text (save names). The game's UI takes only
+  WM_CHAR (0x457970 -> 0x5F7B40; WM_SYSCHAR goes to DefWindowProc), and
+  TranslateMessage made WM_CHAR from a US-layout table, so Option+A
+  (Alt on the host) gave WM_SYSCHAR 'a' and no "ą". Now the host's text
+  input (SDL_StartTextInput on the game's windows) makes the printable
+  WM_CHARs of host keys, in Windows-1250 (ą = 0xB9); TranslateMessage
+  keeps control characters, WM_SYSCHAR and TEST_INPUT's keys. Held keys
+  repeat (SDL_HINT_MAC_PRESS_AND_HOLD=0, no accents menu). TEST_INPUT
+  gained `text <utf8>` ('_' for a space). Tests: SwARc `win32_text`
+  (Windows-1250 round trip, Polish letters), `tools/check_save_name.py`
+  (types "zażółć ĘŚĄ Łńx", finds it in info.sav as Windows-1250).
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to

@@ -1775,10 +1775,10 @@ index 7c8dc7c..a6e70e3 100644
    uint32_t riid = Arg(c, 1), out = Arg(c, 2);
    if (com::GuidEq(riid, kIID_IDirectSound8) || com::GuidEq(riid, kIID_IDirectSound)) {
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..3c8cb40 100644
+index 1a1132e..87e6b1d 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
-@@ -1,14 +1,29 @@
+@@ -1,14 +1,30 @@
 -// gdi32: device contexts, fonts and metrics. The game draws through
 -// DirectDraw; GDI is only queried (metrics, device caps). Drawing calls
 -// succeed without output. If the game turns out to render glyphs through
@@ -1809,10 +1809,11 @@ index 1a1132e..3c8cb40 100644
  #include "win32/input_state.h"
 +#include "win32/kernel32_state.h"
 +#include "win32/gdi_metrics.h"
++#include "win32/win32.h"
  
  namespace recomp::hle {
  namespace {
-@@ -16,21 +31,531 @@ namespace {
+@@ -16,21 +32,508 @@ namespace {
  std::atomic<uint32_t> g_next_gdi{0x00E00010};
  uint32_t NewGdi() { return g_next_gdi += 0x10; }
  
@@ -1872,34 +1873,11 @@ index 1a1132e..3c8cb40 100644
 +  }
 +}
 +
-+// Windows-1250 (the Polish release's ANSI page) to UTF-8.
++// Windows-1250 (the ANSI page the guest's text is drawn in) to UTF-8.
 +std::string Cp1250ToUtf8(const std::string& s) {
-+  static const uint16_t kHigh[128] = {
-+      0x20AC, 0x003F, 0x201A, 0x003F, 0x201E, 0x2026, 0x2020, 0x2021,
-+      0x003F, 0x2030, 0x0160, 0x2039, 0x015A, 0x0164, 0x017D, 0x0179,
-+      0x003F, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-+      0x003F, 0x2122, 0x0161, 0x203A, 0x015B, 0x0165, 0x017E, 0x017A,
-+      0x00A0, 0x02C7, 0x02D8, 0x0141, 0x00A4, 0x0104, 0x00A6, 0x00A7,
-+      0x00A8, 0x00A9, 0x015E, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x017B,
-+      0x00B0, 0x00B1, 0x02DB, 0x0142, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
-+      0x00B8, 0x0105, 0x015F, 0x00BB, 0x013D, 0x02DD, 0x013E, 0x017C,
-+      0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
-+      0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
-+      0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
-+      0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
-+      0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
-+      0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
-+      0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
-+      0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
-+  };
 +  std::string out;
 +  out.reserve(s.size() + 8);
-+  for (unsigned char ch : s) {
-+    if (ch < 0x80)
-+      out.push_back(char(ch));
-+    else
-+      AppendUtf8(out, kHigh[ch - 0x80]);
-+  }
++  for (unsigned char ch : s) AppendUtf8(out, recomp::win32::Cp1250ToUnicode(ch));
 +  return out;
 +}
 +
@@ -2352,7 +2330,7 @@ index 1a1132e..3c8cb40 100644
  
  HLE("gdi32.dll", GetDeviceCaps, 2) {
    switch (Arg(c, 1)) {
-@@ -50,34 +575,103 @@ HLE("gdi32.dll", GetDeviceCaps, 2) {
+@@ -50,34 +553,103 @@ HLE("gdi32.dll", GetDeviceCaps, 2) {
    }
  }
  
@@ -2466,7 +2444,7 @@ index 1a1132e..3c8cb40 100644
  HLE("gdi32.dll", GetPixel, 3) { return 0; }
  HLE("gdi32.dll", DPtoLP, 3) { return 1; }
  
-@@ -86,5 +680,248 @@ HLE("gdi32.dll", GetDIBits, 7) {
+@@ -86,5 +658,248 @@ HLE("gdi32.dll", GetDIBits, 7) {
    return 0;
  }
  
@@ -4533,10 +4511,10 @@ index 4aa597a..7172a21 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..97070b2 100644
+index d72bda4..0266145 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
-@@ -26,13 +26,46 @@
+@@ -26,22 +26,74 @@
  
  #include "runtime/display.h"
  #include "runtime/log.h"
@@ -4565,7 +4543,7 @@ index d72bda4..97070b2 100644
 +    {"DESKTOP", "test", "WxH", "The desktop size the game sees, in pixels."},
 +    {"TEST_INPUT", "test", "a file",
 +     "Scripted input: lines '<seconds> <command> ...' (pointer, click, doubleclick, move, "
-+     "wheel, key, shot)."},
++     "wheel, key, text, shot)."},
 +    {"TEST_INPUT_FOLLOW", "test", "0 | 1",
 +     "1: keep reading TEST_INPUT as it grows (lines '+<seconds> ...' are relative to when read)."},
 +    {"TEST_FOCUS", "test", "lost,regained (seconds)",
@@ -4583,7 +4561,35 @@ index d72bda4..97070b2 100644
  
  namespace recomp {
  
-@@ -427,6 +460,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
+ // SDL_MouseID of <ID>_TEST_INPUT "pointer" events: they stand for the host
+ // pointer, which automated (background) runs otherwise ignore.
+ constexpr SDL_MouseID kTestPointer = 0xD51D51;
++// SDL_KeyboardID of its "key" events: they type through the US layout
++// (TranslateMessage), as they come with no host text.
++constexpr SDL_KeyboardID kTestKeyboard = 0xD51D51;
+ 
+ namespace {
+ 
++// Typed characters. The host's text input (its keyboard layout, dead keys
++// and input methods) makes the printable WM_CHARs of host keys, in the
++// ANSI page the guest's text is drawn in (Windows-1250): a Polish
++// keyboard's Option+A is "ą", 0xB9. TranslateMessage makes the rest:
++// control characters (Enter, Backspace, Tab, Esc, Ctrl+letter), WM_SYSCHAR,
++// and everything for keys with no host text (TEST_INPUT's, or when the
++// host has no text input).
++std::atomic<bool> g_host_text{false};
++std::atomic<uint8_t> g_vk_host_text[256];  // per VK: its last press was a host key's
++
++void StartHostText(SDL_Window* sdl) {
++  if (Background()) return;  // automated runs type only through TEST_INPUT
++  if (SDL_StartTextInput(sdl)) g_host_text = true;
++  else WarnF("SDL_StartTextInput: %s (typing through the US layout)\n", SDL_GetError());
++}
++
+ 
+ // ---- messages and styles -----------------------------------------------------
+ enum : uint32_t {
+@@ -427,6 +479,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
    Post(hwnd, active ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
  }
  
@@ -4594,7 +4600,7 @@ index d72bda4..97070b2 100644
  void HandleSdlEvent(const SDL_Event& e) {
    switch (e.type) {
      case SDL_EVENT_QUIT: {
-@@ -455,6 +492,21 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -455,10 +511,26 @@ void HandleSdlEvent(const SDL_Event& e) {
        uint8_t vk = VkFromScancode(e.key.scancode);
        if (!h || !vk) break;
        bool down = e.type == SDL_EVENT_KEY_DOWN;
@@ -4616,7 +4622,37 @@ index d72bda4..97070b2 100644
        bool was_down = g_key_down[GenericVk(vk)];
        SetKey(vk, down);
        SetKey(GenericVk(vk), down);
-@@ -521,7 +573,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+       uint8_t gvk = GenericVk(vk);
++      if (down) g_vk_host_text[gvk] = g_host_text && e.key.which != kTestKeyboard;
+       bool ext;
+       uint8_t sc = ScanCodeForVk(vk, &ext);
+       if (e.key.scancode == SDL_SCANCODE_KP_ENTER) ext = true;
+@@ -492,6 +564,24 @@ void HandleSdlEvent(const SDL_Event& e) {
+       Post(h, msg, gvk, lp);
+       break;
+     }
++    case SDL_EVENT_TEXT_INPUT: {
++      uint32_t h = HwndForSdl(e.text.windowID);
++      if (!h || !e.text.text) break;
++      bool bad;
++      const std::u16string t = win32::Utf8ToUtf16(reinterpret_cast<const uint8_t*>(e.text.text),
++                                                  std::strlen(e.text.text), &bad);
++      for (char16_t u : t) {
++        if (u < 0x20 || u == 0x7F) continue;  // control characters come from TranslateMessage
++        bool ok;
++        uint8_t ch = win32::UnicodeToCp1250(u, &ok);
++        if (!ok) {
++          WarnF("typed U+%04X: not in Windows-1250, dropped\n", unsigned(u));
++          continue;
++        }
++        Post(h, WM_CHAR, ch, 1);
++      }
++      break;
++    }
+     case SDL_EVENT_MOUSE_MOTION: {
+       uint32_t h = HwndForSdl(e.motion.windowID);
+       if (!h) break;
+@@ -521,7 +611,16 @@ void HandleSdlEvent(const SDL_Event& e) {
        }
        AttachClip();
        bool clipped = g_clip.on && g_clip.hwnd == h;
@@ -4634,7 +4670,7 @@ index d72bda4..97070b2 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -585,7 +646,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -585,7 +684,11 @@ void HandleSdlEvent(const SDL_Event& e) {
        {
          std::lock_guard<std::recursive_mutex> l(g_mu);
          Window* w = Win(h);
@@ -4647,7 +4683,7 @@ index d72bda4..97070b2 100644
        }
        uint32_t msg = !down ? base + 1 : dbl ? base + 2 : base;
        Post(h, msg, MouseKeys(), MkLparam(x, y));
-@@ -607,7 +672,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -607,7 +710,11 @@ void HandleSdlEvent(const SDL_Event& e) {
  }
  
  // Writes a guest MSG.
@@ -4659,7 +4695,7 @@ index d72bda4..97070b2 100644
    Wr32(va + 0, m.hwnd);
    Wr32(va + 4, m.msg);
    Wr32(va + 8, m.wparam);
-@@ -651,8 +720,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
+@@ -651,8 +758,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
  }
  
  
@@ -4673,7 +4709,7 @@ index d72bda4..97070b2 100644
    static const F f = [] {
      const char* e = Env("FULLSCREEN");
      if (!e || !*e) return Background() ? F::Window : Game().fullscreen;
-@@ -664,16 +738,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+@@ -664,16 +776,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
    return f;
  }
  
@@ -4739,7 +4775,7 @@ index d72bda4..97070b2 100644
  // The screen a window would cover: the display mode in exclusive mode,
  // else the screen the game sees.
  void ScreenFor(const Window& w, int* sw, int* sh) {
-@@ -756,10 +878,27 @@ void UpdateFullscreen(uint32_t hwnd) {
+@@ -756,10 +916,27 @@ void UpdateFullscreen(uint32_t hwnd) {
        std::fprintf(stderr, "user32: window %X fullscreen for a %dx%d screen\n", hwnd, sw, sh);
    } else {
      SDL_SetWindowFullscreen(sdl, false);
@@ -4768,7 +4804,17 @@ index d72bda4..97070b2 100644
  void UpdateFullscreenAll() {
    std::vector<uint32_t> hwnds;
    {
-@@ -858,20 +997,146 @@ void InjectTestFocus() {
+@@ -781,6 +958,9 @@ void EnsureSdlVideo() {
+   // Leave SIGINT/SIGTERM alone: SDL would turn them into quit events the
+   // game may ignore, making the process hard to stop.
+   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
++  // A held key repeats, as on Windows, rather than opening macOS's accents
++  // menu (the host's text input is on: StartHostText).
++  SDL_SetHint(SDL_HINT_MAC_PRESS_AND_HOLD, "0");
+   if (!SDL_Init(SDL_INIT_VIDEO)) FatalF("SDL_Init: %s", SDL_GetError());
+   g_sdl_up = true;
+   if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
+@@ -858,20 +1038,155 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -4793,6 +4839,7 @@ index d72bda4..97070b2 100644
    double t;
    SDL_Event e;
 +  std::string shot;  // for "shot": the file to save
++  std::string text;  // for "text": the UTF-8 typed
  };
  
 +// Parses one line into `q`; `now` is the time "+<d>" counts from.
@@ -4888,6 +4935,7 @@ index d72bda4..97070b2 100644
 +    }
 +    SDL_Event e{};
 +    e.type = SDL_EVENT_KEY_DOWN;
++    e.key.which = kTestKeyboard;
 +    e.key.scancode = sc;
 +    e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
 +    e.key.down = true;
@@ -4895,6 +4943,13 @@ index d72bda4..97070b2 100644
 +    e.type = SDL_EVENT_KEY_UP;
 +    e.key.down = false;
 +    q->push_back({t + (n >= 4 ? std::atof(b) : 0.08), e, {}});
++  } else if (c == "text" && n >= 3) {
++    // Text as the host's text input delivers it ('_' stands for a space).
++    std::string text = a;
++    std::replace(text.begin(), text.end(), '_', ' ');
++    SDL_Event e{};
++    e.type = SDL_EVENT_TEXT_INPUT;
++    q->push_back({t, e, {}, text});
 +  } else if (c == "shot" && n >= 3) {
 +    const char* dir = Env("SHOT_DIR");
 +    q->push_back({t, SDL_Event{}, std::string(dir ? dir : ".") + "/" + a + ".bmp"});
@@ -4919,7 +4974,7 @@ index d72bda4..97070b2 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +1147,36 @@ void InjectTestInput() {
+@@ -882,82 +1197,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -5026,7 +5081,7 @@ index d72bda4..97070b2 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1187,11 @@ void InjectTestInput() {
+@@ -968,6 +1237,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -5038,7 +5093,17 @@ index d72bda4..97070b2 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1013,9 +1237,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
+@@ -975,6 +1249,9 @@ void InjectTestInput() {
+       e.motion.windowID = id;
+     } else if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
+       e.key.windowID = id;
++    } else if (e.type == SDL_EVENT_TEXT_INPUT) {
++      e.text.windowID = id;
++      e.text.text = q[next].text.c_str();
+     } else {
+       e.button.windowID = id;
+     }
+@@ -1013,9 +1290,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
                            SDL_Window** sdl) {
    EnsureSdlVideo();
    Window win;
@@ -5050,7 +5115,7 @@ index d72bda4..97070b2 100644
    win.title = title_utf8;
    win.w = w;
    win.h = h;
-@@ -1053,9 +1278,20 @@ void DeliverHostEvent(const SDL_Event& e) {
+@@ -1053,9 +1331,20 @@ void DeliverHostEvent(const SDL_Event& e) {
  
  }  // namespace
  
@@ -5071,7 +5136,15 @@ index d72bda4..97070b2 100644
    SDL_Event e;
    while (SDL_PollEvent(&e)) {
      // Automated runs take input only from <ID>_TEST_INPUT: their windows
-@@ -1073,9 +1309,20 @@ void PumpHostEvents() {
+@@ -1065,6 +1354,7 @@ void PumpHostEvents() {
+                          e.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                          e.type == SDL_EVENT_MOUSE_WHEEL ||
+                          e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP ||
++                         e.type == SDL_EVENT_TEXT_INPUT ||
+                          e.type == SDL_EVENT_WINDOW_FOCUS_GAINED ||
+                          e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                          e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE))
+@@ -1073,9 +1363,20 @@ void PumpHostEvents() {
    }
    InjectTestFocus();
    InjectTestInput();
@@ -5092,7 +5165,7 @@ index d72bda4..97070b2 100644
  uint32_t DcForWindow(uint32_t hwnd) { return hwnd ? 0x40000000u | hwnd : 0x00D00001u; }
  
  uint32_t WindowForDc(uint32_t hdc) { return hdc & 0x40000000u ? hdc & ~0x40000000u : 0; }
-@@ -1086,6 +1333,182 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1387,182 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -5275,7 +5348,7 @@ index d72bda4..97070b2 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1096,8 +1519,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1096,8 +1573,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
      win->mode_h = h;
      sdl = win->fullscreen ? nullptr : win->sdl;
    }
@@ -5286,7 +5359,7 @@ index d72bda4..97070b2 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1120,11 +1544,26 @@ std::vector<ModeSize> DisplayModeSizes() {
+@@ -1120,11 +1598,26 @@ std::vector<ModeSize> DisplayModeSizes() {
        {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {3440, 1440},
        {3840, 2160}};
    EnsureSdlVideo();
@@ -5318,7 +5391,7 @@ index d72bda4..97070b2 100644
    std::sort(v.begin(), v.end(),
              [](const ModeSize& a, const ModeSize& b) { return a.w != b.w ? a.w < b.w : a.h < b.h; });
    v.erase(std::unique(v.begin(), v.end(),
-@@ -1151,6 +1590,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1644,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -5335,7 +5408,7 @@ index d72bda4..97070b2 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1663,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1717,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -5344,7 +5417,7 @@ index d72bda4..97070b2 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,10 +1702,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1756,12 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
@@ -5354,10 +5427,11 @@ index d72bda4..97070b2 100644
                                     gfx::ChosenWindowFlags());
      if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
 +    gfx::SetUpHostWindow(win.sdl);
++    StartHostText(win.sdl);
    }
    uint32_t hwnd = win.hwnd;
    {
-@@ -1326,6 +1776,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1831,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -5365,7 +5439,7 @@ index d72bda4..97070b2 100644
    return 1;
  }
  
-@@ -1461,7 +1912,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
+@@ -1461,7 +1967,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
      // a fullscreen one the screen's.
      sdl = win->mode_w || win->fullscreen ? nullptr : win->sdl;
    }
@@ -5374,7 +5448,7 @@ index d72bda4..97070b2 100644
    if (moved || sized) UpdateFullscreen(hwnd);
    if (sized) Send(hwnd, WM_SIZE, 0, MkLparam(cw, ch));
    if (moved) Send(hwnd, WM_MOVE, 0, MkLparam(x, y));
-@@ -1583,7 +2034,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +2089,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -5383,7 +5457,7 @@ index d72bda4..97070b2 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +2056,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +2111,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -5392,7 +5466,7 @@ index d72bda4..97070b2 100644
    return 1;
  }
  
-@@ -1734,6 +2185,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +2240,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -5405,7 +5479,26 @@ index d72bda4..97070b2 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2590,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -1844,7 +2356,9 @@ HLE("user32.dll", KillTimer, 2) {
+ }
+ 
+ HLE("user32.dll", TranslateMessage, 1) {
+-  // Generate WM_CHAR from WM_KEYDOWN using the US layout and shift/caps.
++  // Generate WM_CHAR from WM_KEYDOWN using the US layout and shift/caps;
++  // a host key's printable characters come from the host's text instead
++  // (g_host_text).
+   uint32_t m = Arg(c, 0);
+   uint32_t msg = Rd32(m + 4), vk = Rd32(m + 8);
+   if (msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) return 0;
+@@ -1871,6 +2385,7 @@ HLE("user32.dll", TranslateMessage, 1) {
+       if (e.vk == vk) ch = uint8_t(shift ? e.s : e.n);
+   }
+   if (!ch) return 0;
++  if (msg == WM_KEYDOWN && ch >= 0x20 && g_vk_host_text[vk & 0xFF]) return 0;
+   Post(Rd32(m), msg == WM_SYSKEYDOWN ? WM_SYSCHAR : WM_CHAR, ch, Rd32(m + 12));
+   return 1;
+ }
+@@ -2133,12 +2648,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -5419,7 +5512,7 @@ index d72bda4..97070b2 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2751,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2809,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -5444,7 +5537,7 @@ index d72bda4..97070b2 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2776,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2834,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -5795,6 +5888,50 @@ index d12f8d2..e65d82d 100644
  // Games that link SDL2 themselves (recomp_sdl2): an SDL2 window is an
  // HWND too, so Win32 and DXGI calls on the HWND the game gets from
  // SDL_GetWindowWMInfo reach its SDL window. size is the client area in
+diff --git a/platforms/win32/src/win32/win32.h b/platforms/win32/src/win32/win32.h
+index 6e69cfd..64b9a30 100644
+--- a/platforms/win32/src/win32/win32.h
++++ b/platforms/win32/src/win32/win32.h
+@@ -89,6 +89,39 @@ inline uint8_t UnicodeToCp1252(uint16_t u, bool* ok) {
+   return '?';
+ }
+ 
++// Windows-1250 (the Central European ANSI page) <-> UTF-16. Its five
++// unassigned bytes (0x81, 0x83, 0x88, 0x90, 0x98) read as '?'.
++inline uint16_t Cp1250ToUnicode(uint8_t b) {
++  static const uint16_t kHigh[128] = {
++      0x20AC, 0x003F, 0x201A, 0x003F, 0x201E, 0x2026, 0x2020, 0x2021,
++      0x003F, 0x2030, 0x0160, 0x2039, 0x015A, 0x0164, 0x017D, 0x0179,
++      0x003F, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
++      0x003F, 0x2122, 0x0161, 0x203A, 0x015B, 0x0165, 0x017E, 0x017A,
++      0x00A0, 0x02C7, 0x02D8, 0x0141, 0x00A4, 0x0104, 0x00A6, 0x00A7,
++      0x00A8, 0x00A9, 0x015E, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x017B,
++      0x00B0, 0x00B1, 0x02DB, 0x0142, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
++      0x00B8, 0x0105, 0x015F, 0x00BB, 0x013D, 0x02DD, 0x013E, 0x017C,
++      0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7,
++      0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
++      0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7,
++      0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
++      0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7,
++      0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
++      0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
++      0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
++  };
++  return b < 0x80 ? b : kHigh[b - 0x80];
++}
++
++inline uint8_t UnicodeToCp1250(uint16_t u, bool* ok) {
++  *ok = true;
++  if (u < 0x80) return uint8_t(u);
++  for (int b = 0x80; b < 0x100; b++)
++    if (Cp1250ToUnicode(uint8_t(b)) == u) return uint8_t(b);
++  *ok = false;
++  return '?';
++}
++
+ inline std::u16string Widen(const std::string& s) {
+   std::u16string w;
+   w.reserve(s.size());
 diff --git a/platforms/win32/src/win32/winmm_mmio.cpp b/platforms/win32/src/win32/winmm_mmio.cpp
 new file mode 100644
 index 0000000..0e4f179
@@ -6225,6 +6362,58 @@ index 0000000..f2bf02c
 +  std::puts("host_cursor_test: ok");
 +  return 0;
 +}
+diff --git a/platforms/win32/tests/win32_text_test.cpp b/platforms/win32/tests/win32_text_test.cpp
+index 205d175..9f89af5 100644
+--- a/platforms/win32/tests/win32_text_test.cpp
++++ b/platforms/win32/tests/win32_text_test.cpp
+@@ -2,7 +2,8 @@
+ // of U+FFFD substitution by maximal subparts, the other ill-formed classes
+ // (overlong, surrogate, beyond U+10FFFF, truncated), unpaired surrogates,
+ // and a round trip of every scalar value. Then FindFirstFile's wildcard
+-// matching (MatchFileMask).
++// matching (MatchFileMask), and Windows-1250 (Cp1250ToUnicode,
++// UnicodeToCp1250).
+ 
+ #include <cstdio>
+ #include <string>
+@@ -12,7 +13,9 @@
+ 
+ namespace {
+ 
++using recomp::win32::Cp1250ToUnicode;
+ using recomp::win32::MatchFileMask;
++using recomp::win32::UnicodeToCp1250;
+ using recomp::win32::Utf16ToUtf8;
+ using recomp::win32::Utf8ToUtf16;
+ 
+@@ -56,6 +59,27 @@ int main() {
+   Check(Utf16ToUtf8(lone.data(), lone.size(), &bad) == "a\xEF\xBF\xBD" "b\xEF\xBF\xBD" && bad,
+         "unpaired surrogates");
+ 
++  // Windows-1250: every assigned byte round-trips, the Polish letters are
++  // where the code page puts them, and what it lacks is refused.
++  for (int b = 0; b < 0x100; b++) {
++    const uint16_t u = Cp1250ToUnicode(uint8_t(b));
++    if (b >= 0x80 && u == '?') continue;  // unassigned
++    bool ok;
++    Check(UnicodeToCp1250(u, &ok) == b && ok, "Windows-1250 round trip");
++  }
++  {
++    const char16_t pl[] = u"ąćęłńóśźżĄĆĘŁŃÓŚŹŻ";
++    const uint8_t cp[] = {0xB9, 0xE6, 0xEA, 0xB3, 0xF1, 0xF3, 0x9C, 0x9F, 0xBF,
++                          0xA5, 0xC6, 0xCA, 0xA3, 0xD1, 0xD3, 0x8C, 0x8F, 0xAF};
++    for (size_t i = 0; i < sizeof cp; i++) {
++      bool ok;
++      Check(UnicodeToCp1250(pl[i], &ok) == cp[i] && ok, "Windows-1250 Polish letters");
++    }
++    bool ok;
++    UnicodeToCp1250(u'å', &ok);
++    Check(!ok, "Windows-1250 lacks U+00E5");
++  }
++
+   for (uint32_t cp = 0; cp <= 0x10FFFF; cp++) {
+     if (cp >= 0xD800 && cp < 0xE000) continue;
+     std::u16string w;
 diff --git a/src/runtime/audio/mixer.cpp b/src/runtime/audio/mixer.cpp
 index 2331e6a..7f19ada 100644
 --- a/src/runtime/audio/mixer.cpp

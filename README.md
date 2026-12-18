@@ -21,7 +21,7 @@ Polish *Evil Islands: Klątwa Zagubionej Duszy*) is a 3D role-playing game
 with a strong stealth side, developed by **Nival Interactive** and released
 in 2000. It is the third game set in the world of Allods, after *Rage of
 Mages* and *Rage of Mages II: Necromancer*. You play Zak, who wakes in
-ruins on the island of Gipat with no memory, taken for the Chosen One of an
+ruins on the island of Gipath with no memory, taken for the Chosen One of an
 old prophecy, and fights, sneaks and talks his way across three islands to
 find out who he is. There are no classes or character
 levels: experience is spent on skills and attributes, and weapons, armour
