@@ -11,9 +11,18 @@ reimplemented on top of SDL3, SDL_GPU (Metal), CoreText and FFmpeg.
 the first village.
 
 **You need your own copy of the game.** This repository contains no game
-files, no lifted code and no game assets; `original/` and `generated/` are
-gitignored. Builds made from it contain code lifted from your copy of the
-game, so do not redistribute binaries, the `.app` or the `.dmg`.
+files, no game code and no game assets; `original/` and `generated/` are
+gitignored.
+
+A build (the binary, the `.app`, the `.dmg`) contains no game assets
+either: it reads `game.exe`, its DLLs and every data file (maps, sounds,
+videos, texts) from your game folder at run time, and does not start
+without them. It does contain the game's program code: the x86 code of
+`game.exe`, `2dintmmx.dll` and `3dfpfpu.dll`, translated function by
+function into C++ and compiled for arm64. That translated code is still
+the game's code, owned by its rights holders, so keep builds to your own
+Macs and do not share them; anyone else builds their own from their own
+copy.
 
 The supported release is the Polish retail `game.exe`:
 
