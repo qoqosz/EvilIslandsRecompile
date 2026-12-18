@@ -1,4 +1,8 @@
-# EI Recomp
+<p align="center">
+  <img src="resources/icon.png" width="200" alt="EI Recomp icon: a golden dragon on a carved stone tile">
+</p>
+
+<h1 align="center">EI Recomp</h1>
 
 A native Apple Silicon (ARM64 macOS) recompilation of **Evil Islands** (2000).
 
@@ -186,8 +190,10 @@ copy of the game, and builds made from it are not to be shared (see the top
 of this page).
 
 The code and documentation here are MIT-licensed (see [LICENSE](LICENSE)).
-The app icon artwork (`resources/icon.jpeg`) was generated with Google
-Gemini; `resources/icon.png` is made from it by `tools/make_icon.py`.
+The app icon is original artwork, not taken from the game: it was generated
+with Nano Banana 3 (Google Gemini) for this project, and
+`resources/icon.png` is made from it by `tools/make_icon.py`. Both icon
+files are released under the same MIT licence as the rest of the project.
 
 Third-party code keeps its own licence. [SwARc](https://github.com/JTM-rootstorm/SwARc)
 is MIT-licensed. The `.app` bundles SDL3 (zlib) and FFmpeg (GPL-3.0-or-later

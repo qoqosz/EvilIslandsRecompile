@@ -37,7 +37,8 @@ never copied into the bundle.
 The icon is `resources/icon.png` (1024x1024, transparent, the tile on
 macOS's 824 px grid). It is made from the artwork `resources/icon.jpeg` (a
 tile with a shadow on white) by `tools/make_icon.py`, which finds the tile,
-scales it to the grid, cuts the rounded-square mask and adds the shadow:
+scales it to the grid, cuts the rounded-square mask (keeping art that
+reaches past the corners, such as the dragon's tail) and adds the shadow:
 
 ```sh
 .venv/bin/python tools/make_icon.py   # resources/icon.jpeg -> resources/icon.png
