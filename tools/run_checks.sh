@@ -36,7 +36,7 @@ if [ "$GAME" = 1 ]; then
   for c in check_exit check_music check_cursor check_gdi_text check_scene_render \
            check_hero_move check_spells_save check_camera_volume \
            check_text_descenders check_keymap check_host_cursor check_responsive \
-           check_village check_version; do
+           check_version; do
     run "$PY" "tools/$c.py"
   done
 fi

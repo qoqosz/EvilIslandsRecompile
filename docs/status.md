@@ -340,6 +340,10 @@
 - `check_music` is flaky (envelope correlation 0.59-0.95, threshold 0.8)
   on builds with and without the latest changes; cause not yet found.
 
+- `tools/check_village.py` is manual (not in run_checks.sh): its fixed
+  click timeline depends on game state; frozen save/settings live in
+  <data dir>/checks/village/; the route needs re-recording.
+
 ## Next step
 - Crash entering the village from the tutorial area (quicksave saveq):
   PLAN.md task 1.

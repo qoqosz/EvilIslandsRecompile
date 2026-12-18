@@ -7,11 +7,25 @@ menu, walks to the village gate (minimap click, ground click), closes the
 zone-change tutorial page, confirms "Opusc strefe Gry" and waits for the
 village scene: the game must still run, write no crash report, and the
 last frame must show the village dialogue box (cream text on dark brown)
-over a lit scene. Skipped (exit 0) when there is no saveq to copy.
+over a lit scene.
+
+The save and the settings the route depends on are frozen in
+<data dir>/checks/village/ (outside git, never touched by playing):
+saveq (quicksave just before the village gate), registry.txt and config/
+(key bindings, camera options, tutorial pages already seen). They replace
+the live ones in the temp copy, so playing does not change the route.
+Skipped (exit 0) when saveq is missing; freeze a new set by copying
+install/saves/saveq, registry.txt and install/config there.
 
 Pointer positions are window points = guest pixels / 2 at 1280x800.
-Runs ~100 s, so it is not in run_checks.sh's default list unless the
-game checks are enabled (it is, last).
+Runs ~130 s on a fixed timeline that depends on game state (camera
+options, which tutorial pages were seen), so it is a MANUAL check, not in
+run_checks.sh: the wvsprintfA stack bug it was written for is pinned by
+ctest hle_abi_win32 and tools/check_hle_abi.py. EI_VILLAGE_KEEP=<dir>
+keeps the screenshots. As of 2026-12-18 the frozen set (save from
+2026-12-17 20:46, registry and config from then) reaches the zone-change
+confirmation but lands on the global-map tutorial page, not the village
+dialogue: the route needs re-recording.
 """
 import glob
 import os
@@ -25,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_scene_render import BUILD, ROOT, load  # noqa: E402
 
 DATA = os.path.expanduser("~/Library/Application Support/evilislands")
+FROZEN = os.path.join(DATA, "checks", "village", "saveq")
 ROUTE = [
     "7.0 pointer 345 150", "7.3 click left 0.5",      # WCZYTAJ GRE
     "18.0 pointer 128 112", "18.3 click left 0.4",    # slot SZYBKI ZAPIS
@@ -55,13 +70,25 @@ def cream_text(path, box):
 
 
 def main():
-    if not os.path.isdir(os.path.join(DATA, "install", "saves", "saveq")):
-        print("SKIP: no install/saves/saveq in the user data dir")
+    if not os.path.isdir(FROZEN):
+        print(f"SKIP: no frozen village save at {FROZEN}")
         return
     td = tempfile.mkdtemp(prefix="ei_village_")
     proc = None
     try:
         shutil.copytree(DATA, os.path.join(td, "data", "evilislands"))
+        saveq = os.path.join(td, "data", "evilislands", "install", "saves", "saveq")
+        shutil.rmtree(saveq, ignore_errors=True)
+        shutil.copytree(FROZEN, saveq)
+        frozen_dir = os.path.dirname(FROZEN)
+        tmp_data = os.path.join(td, "data", "evilislands")
+        if os.path.isfile(os.path.join(frozen_dir, "registry.txt")):
+            shutil.copy2(os.path.join(frozen_dir, "registry.txt"),
+                         os.path.join(tmp_data, "registry.txt"))
+        if os.path.isdir(os.path.join(frozen_dir, "config")):
+            cfg = os.path.join(tmp_data, "install", "config")
+            shutil.rmtree(cfg, ignore_errors=True)
+            shutil.copytree(os.path.join(frozen_dir, "config"), cfg)
         crashes = os.path.join(td, "data", "evilislands", "crashes")
         shutil.rmtree(crashes, ignore_errors=True)
         shots = os.path.join(td, "shots")
@@ -84,6 +111,8 @@ def main():
         while time.time() - t0 < END and proc.poll() is None:
             time.sleep(0.5)
         alive = proc.poll() is None
+        if os.environ.get("EI_VILLAGE_KEEP"):   # keep the screenshots to look at
+            shutil.copytree(shots, os.environ["EI_VILLAGE_KEEP"], dirs_exist_ok=True)
         reports = glob.glob(os.path.join(crashes, "*"))
         for r in reports:
             print(open(r, errors="replace").read()[:1500])
