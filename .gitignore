@@ -8,3 +8,9 @@ build/
 .DS_Store
 SwARc/
 __pycache__/
+
+# Local only: Ghidra project (embeds the game binary), its logs, working notes
+analysis/ghidra_proj/
+analysis/export/
+PLAN.md
+HANDOVER.md

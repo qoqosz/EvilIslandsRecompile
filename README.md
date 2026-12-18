@@ -139,7 +139,9 @@ Game runs use a temporary data directory, never your own.
 | `tools/` | Checks, game driver, save-format helpers, ABI data |
 | `docs/` | Status, app bundle, crash report format, save formats |
 
-## Legal
+## License and legal
+
+The code and documentation here are MIT-licensed (see [LICENSE](LICENSE)).
 
 Evil Islands is © its respective rights holders; this is an independent,
 non-commercial compatibility project and distributes no original game files
