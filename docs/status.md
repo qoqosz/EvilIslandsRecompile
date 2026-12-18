@@ -310,6 +310,17 @@
   save `saveq` holds this state. Not yet reached: village, inventory/trade/
   character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
 
+- Rare start-up crash (`FATAL: SIGSEGV: host fault at 0x1xxxxx000`,
+  ~1 in 25 launches under load; makes screenshot checks report "no
+  screenshots captured"): not reproduced in 30 launches under 6 CPU-load
+  processes on 2026-12-18. Crash reports now carry HLE history and
+  first-fault snapshots, so the next occurrence should explain itself.
+  A #DE at 0x49F6E6 (the RNG seed scan of C:\ divides by files-found - 1)
+  seen in a stress loop was an artifact: the loop deleted the data dir of
+  a game it failed to kill.
+- `check_music` is flaky (envelope correlation 0.59-0.95, threshold 0.8)
+  on builds with and without the latest changes; cause not yet found.
+
 ## Next step
 - Crash entering the village from the tutorial area (quicksave saveq):
   PLAN.md task 1.
