@@ -6591,10 +6591,45 @@ index d961619..57b30bc 100644
      __attribute__((format(printf, 1, 2)));
  void WarnF(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 diff --git a/src/runtime/platform.cpp b/src/runtime/platform.cpp
-index 9e138ab..9ab6c2e 100644
+index 9e138ab..2c4c3f9 100644
 --- a/src/runtime/platform.cpp
 +++ b/src/runtime/platform.cpp
-@@ -95,6 +95,8 @@ FaultContext ReadFaultContext(const void* uc) {
+@@ -30,6 +30,14 @@ namespace recomp::platform {
+ 
+ namespace {
+ ucontext_t g_caller_ctx, g_stack_ctx;
++
++// makecontext starts the function with a frame pointer at the very top of
++// the stack, so a frame-pointer walk (backtrace(), which Metal calls when it
++// creates a command queue) reads the word at the top and beyond. Keep a
++// zeroed tail of the caller's stack unused: the walk then finds a null
++// frame record and stops, instead of reading the page above the stack,
++// which is unmapped on some launches.
++constexpr size_t kStackTail = 256;
+ }
+ 
+ #pragma clang diagnostic push
+@@ -37,7 +45,8 @@ ucontext_t g_caller_ctx, g_stack_ctx;
+ void RunOnStack(void* stack, size_t size, void (*fn)()) {
+   getcontext(&g_stack_ctx);
+   g_stack_ctx.uc_stack.ss_sp = stack;
+-  g_stack_ctx.uc_stack.ss_size = size;
++  g_stack_ctx.uc_stack.ss_size = size - kStackTail;
++  memset(static_cast<char*>(stack) + size - kStackTail, 0, kStackTail);
+   g_stack_ctx.uc_link = &g_caller_ctx;  // resume here on return
+   makecontext(&g_stack_ctx, fn, 0);
+   swapcontext(&g_caller_ctx, &g_stack_ctx);
+@@ -64,7 +73,8 @@ Coroutine* NewCoroutine(void* stack, size_t size, void (*fn)(void*), void* arg)
+   Coroutine* c = new Coroutine;
+   getcontext(&c->uc);
+   c->uc.uc_stack.ss_sp = stack;
+-  c->uc.uc_stack.ss_size = size;
++  c->uc.uc_stack.ss_size = size - kStackTail;
++  memset(static_cast<char*>(stack) + size - kStackTail, 0, kStackTail);
+   c->uc.uc_link = nullptr;
+   makecontext(&c->uc, CoroutineStart, 0);
+   c->fn = fn;
+@@ -95,6 +105,8 @@ FaultContext ReadFaultContext(const void* uc) {
    f.write = (g[REG_ERR] & 2) != 0;  // page-fault error code: W/R bit
    f.pc = uintptr_t(g[REG_RIP]);
    f.caller = *reinterpret_cast<const uintptr_t*>(g[REG_RSP]);
@@ -6603,7 +6638,7 @@ index 9e138ab..9ab6c2e 100644
  #elif defined(__APPLE__) && defined(__aarch64__)
    const auto& es = u->uc_mcontext->__es;
    const auto& ss = u->uc_mcontext->__ss;
-@@ -103,10 +105,14 @@ FaultContext ReadFaultContext(const void* uc) {
+@@ -103,10 +115,14 @@ FaultContext ReadFaultContext(const void* uc) {
    f.write = (es.__esr >> 6) & 1;
    f.pc = uintptr_t(ss.__pc);
    f.caller = uintptr_t(ss.__lr);
@@ -6618,7 +6653,7 @@ index 9e138ab..9ab6c2e 100644
    // The kernel adds the fault's ESR as a record (esr_context, magic
    // ESR_MAGIC) to the list in __reserved, which ends with a zero magic.
    // A data abort's (EC 0x24 lower EL, 0x25 same EL) ISS bit 6 is WnR.
-@@ -135,6 +141,8 @@ FaultContext ReadFaultContext(const void* uc) {
+@@ -135,6 +151,8 @@ FaultContext ReadFaultContext(const void* uc) {
    f.write = (es.__err & 2) != 0;
    f.pc = uintptr_t(ss.__rip);
    f.caller = *reinterpret_cast<const uintptr_t*>(ss.__rsp);
@@ -8185,7 +8220,7 @@ index facea14..10a82b6 100644
  [[gnu::always_inline]] inline uint64_t StoreF64D(double x) { return std::bit_cast<uint64_t>(x); }
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 6b469a2..9a4c46a 100644
+index 6b469a2..5a949c0 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -145,6 +145,12 @@ if(RECOMP_HOST)
@@ -8201,7 +8236,7 @@ index 6b469a2..9a4c46a 100644
  # gfx_ff_test: explicit fixed-function draws (DrawFf) against the
  # stateful ones on SDL_GPU; skipped without a Vulkan device.
    add_executable(gfx_ff_test gfx_ff_test.cpp)
-@@ -152,4 +158,13 @@ if(RECOMP_HOST)
+@@ -152,4 +158,21 @@ if(RECOMP_HOST)
    add_test(NAME gfx_ff COMMAND gfx_ff_test)
    set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
@@ -8215,6 +8250,14 @@ index 6b469a2..9a4c46a 100644
 +    set_tests_properties(host_window PROPERTIES SKIP_RETURN_CODE 77)
 +  endif()
  endif()
++
++# run_on_stack_backtrace_test: a frame-pointer walk from a RunOnStack stack
++# ends at its top (Metal's backtrace() on the guest main thread).
++add_executable(run_on_stack_backtrace_test run_on_stack_backtrace_test.cpp
++  ${PROJECT_SOURCE_DIR}/src/runtime/platform.cpp)
++target_include_directories(run_on_stack_backtrace_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
++target_compile_features(run_on_stack_backtrace_test PRIVATE cxx_std_20)
++add_test(NAME run_on_stack_backtrace COMMAND run_on_stack_backtrace_test)
 diff --git a/tests/audio_source_test.cpp b/tests/audio_source_test.cpp
 index 9de9a9d..de15da7 100644
 --- a/tests/audio_source_test.cpp
@@ -8572,6 +8615,46 @@ index 0000000..468bfe2
 +
 +  if (!g_fail) std::printf("OK\n");
 +  return g_fail ? 1 : 0;
++}
+diff --git a/tests/run_on_stack_backtrace_test.cpp b/tests/run_on_stack_backtrace_test.cpp
+new file mode 100644
+index 0000000..851bf03
+--- /dev/null
++++ b/tests/run_on_stack_backtrace_test.cpp
+@@ -0,0 +1,34 @@
++// run_on_stack_backtrace_test: a frame-pointer walk (backtrace(), which
++// Metal's command queue creation calls on the guest thread) from code
++// running on a RunOnStack stack must end at the stack's top instead of
++// reading past it. The stack here sits directly below an unmapped page,
++// the layout that made the game die at start-up about 1 launch in 25.
++
++#include <execinfo.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <cstdio>
++
++#include "runtime/platform.h"
++
++namespace {
++int g_frames = -1;
++void Body() {
++  void* bt[64];
++  g_frames = backtrace(bt, 64);
++}
++}  // namespace
++
++int main() {
++  const size_t kStack = 1u << 20, kPage = 16384;
++  // Stack followed by an unmapped page, whatever the layout around it.
++  char* base = static_cast<char*>(mmap(nullptr, kStack + kPage, PROT_READ | PROT_WRITE,
++                                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
++  if (base == MAP_FAILED) return 2;
++  munmap(base + kStack, kPage);
++  recomp::platform::RunOnStack(base, kStack, Body);
++  // (a fault in Body kills the test)
++  std::printf("backtrace frames: %d\n", g_frames);
++  return g_frames > 0 ? 0 : 1;
 +}
 diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
 index b670495..3850439 100644

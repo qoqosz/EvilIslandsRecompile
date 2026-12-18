@@ -287,6 +287,23 @@
   137 ms. Checks: check_host_cursor, check_responsive, test_ei_cursor, SwARc
   `host_cursor` ctest. Not verified by eye here (the OS cursor is not in
   screenshots): how the cursor feels, its size in fullscreen and after Cmd+F.
+- Rare start-up crash (about 1 launch in 25, `SIGSEGV: host fault at
+  0x1xxxxx000`, inside `IDirect3D7::CreateDevice`) fixed. Metal's
+  `newCommandQueue` calls `backtrace()`, a frame-pointer walk; on the guest
+  main thread's `makecontext` stack the walk reads the word at the very top
+  of the stack, a page that is unmapped in some address-space layouts.
+  SwARc's `RunOnStack`/`NewCoroutine` now keep a zeroed 256-byte tail of the
+  stack unused, so the walk meets a null frame record. Test: SwARc
+  `run_on_stack_backtrace` (stack below an unmapped page; segfaulted before).
+  40 launches under CPU load: 2 crashes before; 100 after: 0.
+- `tools/check_music.py` was flaky (envelope correlation 0.59-0.95). The game
+  is right: the music is sample-exact in every run. The menu also mixes
+  sporadic ambient sounds (the same few samples at random times) over it and
+  the 50 ms envelope phase against the file was arbitrary; "no audio" came
+  from a fixed 14 s timeout. The check now waits for the music onset plus
+  7 s, compares the waveform in half-second blocks (median >= 0.6; unrelated
+  audio is about 0, the music 0.83-0.96): 20 of 20 runs pass, 10 of them
+  under load.
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
