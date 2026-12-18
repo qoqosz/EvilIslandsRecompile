@@ -9,10 +9,24 @@
 #include "ei_cursor.h"
 #include "ei_version.h"
 #include "game_dir.h"
+#include "runtime/env.h"
 #include "runtime/log.h"
 #include "x86/hle.h"
 #include "version_patch.h"
 #include "win32/process.h"
+#include "runtime/settings.h"
+
+// Settings read here (runtime/settings.h).
+namespace {
+const recomp::DeclareSettings kSettings{
+    {"RESOLUTION", "display", "WxH, 640x480 up to 7680x4320",
+     "The game's resolution, kept in its saved settings like a change made in the game. "
+     "Unset: the game's saved setting (800x600 at first)."},
+    {"SETTINGS_FILE", "game", "a file, or none",
+     "Environment only (EVILISLANDS_SETTINGS_FILE): read another settings file instead of "
+     "this one; none: no settings file."},
+};
+}  // namespace
 
 namespace {
 
@@ -44,6 +58,30 @@ void ProvisionWindowsDrive() {
   }
 }
 
+// The settings file: DataDir()/evilislands.ini, or EVILISLANDS_SETTINGS_FILE
+// (none: no file). A missing default file is written commented out, as a
+// list of what can be set.
+void LoadSettings() {
+  std::string path = ei::DataDir() + "/evilislands.ini";
+  const char* other = recomp::EnvVariable("SETTINGS_FILE");
+  if (other && *other) {
+    if (!std::strcmp(other, "none")) return;
+    path = other;
+  } else {
+    MakeDirs(ei::DataDir());
+    recomp::WriteSettingsTemplateIfMissing(
+        path,
+        "Evil Islands settings.\n"
+        "\n"
+        "Every setting here is commented out and has its built-in default. To set one,\n"
+        "remove the ';' in front of its name and give it a value, e.g. max_fps = 30.\n"
+        "An environment variable EVILISLANDS_<NAME> (e.g. EVILISLANDS_MAX_FPS=30)\n"
+        "overrides the setting of that name here. `evilislands --settings` lists every\n"
+        "setting with the value in effect and where it comes from.");
+  }
+  recomp::LoadSettingsFile(path);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -56,10 +94,16 @@ int main(int argc, char** argv) {
     return 0;
   }
   ei::RedirectLogIfBundled();
+  recomp::SetEnvId("evilislands");
+  LoadSettings();
+  if (argc > 1 && std::string(argv[1]) == "--settings") {
+    recomp::PrintSettings(stdout);
+    return 0;
+  }
   // Finder passes -psn_* in old macOS versions; any other flag is an error.
   const char* arg = argc > 1 && std::strncmp(argv[1], "-psn", 4) != 0 ? argv[1] : nullptr;
   if (arg && arg[0] == '-') {
-    std::fprintf(stderr, "usage: evilislands [--version] [--dump-hle] [game folder]\n");
+    std::fprintf(stderr, "usage: evilislands [--version] [--dump-hle] [--settings] [game folder]\n");
     return 2;
   }
   std::string game_dir = ei::ResolveGameDir(arg);
@@ -72,17 +116,15 @@ int main(int argc, char** argv) {
   game.version = EI_VERSION;
   game.build_id = EI_GIT_HASH;
 #ifdef EI_ANALYSIS_DIR
-  for (const char* t : {"game.functions.tsv", "2dintmmx.dll.functions.tsv",
-                        "3dfpfpu.dll.functions.tsv"})
-    game.symbol_files.push_back(std::string(EI_ANALYSIS_DIR) + "/" + t);
+  for (const char* t : {"game", "2dintmmx", "3dfpfpu"})
+    game.symbol_files.push_back(std::string(EI_ANALYSIS_DIR) + "/" + t + "/functions.tsv");
 #endif
-  if (const char* t = std::getenv("EVILISLANDS_TRACE")) recomp::g_trace = *t && *t != '0';
   game.guest_dir = "C:\\Program Files (x86)\\Evil Islands";
   game.exe_name = "game.exe";
   // The game runs borderless fullscreen on the desktop, its frame
   // letterboxed (aspect kept); Cmd+F / Alt+Enter toggles a window.
-  // EVILISLANDS_FULLSCREEN=window|desktop|exclusive overrides this;
-  // automated runs (EVILISLANDS_BACKGROUND) stay windowed.
+  // The FULLSCREEN setting (window|desktop|exclusive) overrides this;
+  // automated runs (BACKGROUND) stay windowed.
   game.fullscreen = recomp::win32::GameConfig::Fullscreen::Desktop;
   // A window is the game's size in points on any display (800x600 points
   // is a 1600x1200-pixel window on Retina), shrunk to fit the screen.
@@ -94,14 +136,15 @@ int main(int argc, char** argv) {
                       {1280, 720}, {1280, 800}, {1440, 900}, {1600, 900}, {1680, 1050},
                       {1920, 1080}, {1920, 1200}, {2560, 1440}})
     game.display_modes.push_back({w, h});
-  // EVILISLANDS_RESOLUTION=WxH sets the game's VideoResolution (saved in the
-  // registry file like any in-game change); unset, the registry's value wins.
-  if (const char* r = std::getenv("EVILISLANDS_RESOLUTION"); r && *r) {
+  // RESOLUTION=WxH sets the game's VideoResolution (saved in the registry
+  // file like any in-game change); unset, the registry's value wins.
+  if (const char* r = recomp::Env("RESOLUTION"); r && *r) {
     int w = 0, h = 0;
     char tail = 0;
     if (std::sscanf(r, "%dx%d%c", &w, &h, &tail) != 2 || w < 640 || h < 480 || w > 7680 ||
         h > 4320) {
-      std::fprintf(stderr, "EVILISLANDS_RESOLUTION=%s: expected WxH, 640x480 up to 7680x4320\n", r);
+      std::fprintf(stderr, "RESOLUTION=%s (%s): expected WxH, 640x480 up to 7680x4320\n", r,
+                   recomp::SettingSource("RESOLUTION"));
       return 2;
     }
     game.registry_override.push_back(

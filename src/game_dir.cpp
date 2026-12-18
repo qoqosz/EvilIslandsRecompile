@@ -15,6 +15,18 @@
 #include <cstring>
 #include <fstream>
 
+#include "runtime/env.h"
+#include "runtime/settings.h"
+
+// Settings read here (runtime/settings.h).
+namespace {
+const recomp::DeclareSettings kSettings{
+    {"GAME_DIR", "game", "a folder",
+     "The folder with the original game (game.exe). Unset: the one chosen last time, one "
+     "next to the app, or a folder picker."},
+};
+}  // namespace
+
 namespace ei {
 namespace {
 
@@ -65,7 +77,7 @@ void Remember(const std::string& dir) {
 }
 
 bool Interactive() {
-  const char* bg = std::getenv("EVILISLANDS_BACKGROUND");
+  const char* bg = recomp::Env("BACKGROUND");
   return !(bg && *bg && *bg != '0');
 }
 
@@ -151,11 +163,12 @@ std::string ResolveGameDir(const char* arg) {
     }
     return d;
   }
-  if (const char* env = std::getenv("EVILISLANDS_GAME_DIR"); env && *env) {
+  if (const char* env = recomp::Env("GAME_DIR"); env && *env) {
     std::string d = Real(env);
     if (d.empty() || !IsGameDir(d)) {
       Box(SDL_MESSAGEBOX_ERROR, kTitle,
-          std::string("EVILISLANDS_GAME_DIR=") + env + " does not contain game.exe.");
+          std::string("GAME_DIR (") + recomp::SettingSource("GAME_DIR") + ") is \"" + env +
+              "\", which does not contain game.exe.");
       return {};
     }
     return d;
@@ -176,7 +189,7 @@ std::string ResolveGameDir(const char* arg) {
 #endif
 
   if (!Interactive()) {
-    std::fprintf(stderr, "no game folder: pass it as an argument or set EVILISLANDS_GAME_DIR\n");
+    std::fprintf(stderr, "no game folder: pass it as an argument or set game_dir in the settings file\n");
     return {};
   }
   Box(SDL_MESSAGEBOX_INFORMATION, kTitle,

@@ -6,13 +6,27 @@
 #include <string>
 #include <vector>
 
+#include "runtime/env.h"
 #include "tl/tl.h"
+#include "runtime/settings.h"
+
+// Settings read here (runtime/settings.h).
+namespace {
+const recomp::DeclareSettings kSettings{
+    {"TL_NATIVE", "performance", "0 | 1",
+     "0: the game's own (lifted) 3D transform and lighting code instead of the native "
+     "replacements (slower; for comparison)."},
+    {"TL_CHECK", "debug", "0 | 1",
+     "1: runs both the native transform and lighting code and the lifted one, and reports "
+     "where they differ."},
+};
+}  // namespace
 
 namespace recomp::tl {
 namespace {
 
 bool EnvFlag(const char* name, bool def) {
-  const char* v = std::getenv(name);
+  const char* v = recomp::Env(name);
   return v && *v ? *v != '0' : def;
 }
 
@@ -108,8 +122,8 @@ void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* write
 }  // namespace
 
 void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites) {
-  static const bool on = EnvFlag("EVILISLANDS_TL_NATIVE", true);
-  static const bool check = EnvFlag("EVILISLANDS_TL_CHECK", false);
+  static const bool on = EnvFlag("TL_NATIVE", true);
+  static const bool check = EnvFlag("TL_CHECK", false);
   // The guest's own mode (tl.h); anything else is the lifted body's.
   if (!on || c.fpu.cw != 0x027F) return lifted(c);
   if (check) return Checked(c, name, native, lifted, writes, nwrites);

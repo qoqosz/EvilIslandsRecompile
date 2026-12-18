@@ -22,7 +22,8 @@
 - SwARc cloned at SwARc/ (commit 9170ecc, shallow, gitignored); local
   compatibility changes captured in `patches/swarc-local.patch`.
 - SwARc built debug preset with llvm@22; 44/44 ctest pass (2 gfx tests skipped).
-- Ghidra headless exports for game.exe and both DLLs -> analysis/swarc/*.functions.tsv + *.jumptables.tsv.
+- Ghidra headless exports for game.exe and both DLLs -> analysis/symbols/{game,2dintmmx,3dfpfpu}/{functions,jumptables}.tsv
+  (the lifter's input and the names in crash reports).
 - PE symbols -> analysis/symbols/{game,2dintmmx,3dfpfpu}/{exports,imports,pe_info}.tsv.
 - Lift of game.exe + 2dintmmx.dll + 3dfpfpu.dll -> generated/ (92 files):
   31936 functions, 1088923 insns, 98 unimplemented sites (all junk/data in
@@ -197,8 +198,6 @@
 - `tools/check_unimplemented.py`: 98 unimplemented lifted sites live in 77
   functions that no lifted function calls directly (Ghidra catalog false
   starts/data); fatal only via an indirect call to those addresses.
-- Tutorial combat/loot scripted-drive notes in HANDOVER (pause+hover sword,
-  loot cursor hand, quick save saveq after first wolf cub).
 - macOS window: bottom corners square (`gfx::SetUpHostWindow`, AppKit
   per-corner radii), top corners keep the system radius on the title bar;
   SwARc test `host_window_test`.
@@ -307,12 +306,44 @@
   audio is about 0, the music 0.83-0.96): 20 of 20 runs pass, 10 of them
   under load.
 
+- Frame pacing locked to the display. Presents used to follow a 60 Hz timer
+  while the display (here a 120 Hz ProMotion panel) refreshes on its own
+  clock; the two drifted in and out of phase, and near phase timing noise
+  put frames on either side of a vsync: shown for 1 and 3 refreshes in turn
+  (judder, 110 of 7,214 frames in 2 min, in bursts). SwARc now follows the
+  window's display with a CoreVideo display link (gfx/display_clock.h) and
+  presents each frame half a refresh before a vsync, a whole number of
+  refreshes apart (gfx/vsync_grid.h): 2 of 7,213 off the cadence (one
+  hiccup), every frame shown. `pacing = timer` brings the old behaviour
+  back; caps that do not fit the refresh rate within 1% (60 fps on
+  75/144 Hz, 25 fps on 120 Hz) fall back to it. `fps_report` prints the cadence. Tests: SwARc `vsync_grid`
+  (arithmetic, simulated display). docs/settings.md, "Frame pacing".
+- Settings file. Every switch (35 of them: resolution, fullscreen,
+  frame cap, pacing, test and debug hooks) is a setting declared next to
+  where it is read (SwARc runtime/settings.h, `DeclareSettings`) and read
+  with `Env()`: the environment variable `EVILISLANDS_<NAME>` wins, else
+  `~/Library/Application Support/evilislands/evilislands.ini`, else the
+  default. The first start writes the file with every setting commented
+  out and explained; `evilislands --settings` lists values and sources;
+  `EVILISLANDS_SETTINGS_FILE` picks another file or none. The game's own
+  `getenv` reads (game dir, resolution, T&L switches, trace, background)
+  moved onto it. Tests: SwARc `settings` (precedence, syntax, template),
+  `tools/check_settings.py` in run_checks (every read setting declared,
+  no stray getenv, check scripts use real names). docs/settings.md.
+
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.
-- SwARc ctest `pacing` (and once `write_watch`) can fail under heavy CPU
-  load right after a build; they pass when rerun.
+- SwARc ctest `pacing` fails about 1 run in 10 even on an idle machine
+  (2/20 and 4/40 on 2026-12-18), and once `write_watch` failed under load;
+  both pass when rerun. `pacing` measures wall-clock frame starts; a single
+  10-30 ms scheduler stall moves FramePacer's grid (by design) and the
+  test's 1-second mean and median then miss their bounds. Neither a
+  re-anchored reference nor a precise sleep for the simulated work fixed
+  it; the fix is a fake clock for FramePacer in the test.
+- `check_keymap.py` failed once in a full run_checks pass on 2026-12-18
+  ("run is not rebound to G"); it passed twice right after, run alone.
 - `check_hero_move.py` once captured no screenshots at all (no crash
   report; its game output goes to /dev/null); it passed on rerun, and the same
   flow ran 4/4 times to the end with logs kept.
@@ -326,35 +357,25 @@
 - Tutorial progress in scripted drives: reached the ruins clearing, killed the
   first wolf cub (pause + hover sword cursor, click), looted its claws
   ("Podniosłeś: Pazury szczenięcia wilka"), healing tutorial page shown; quick
-  save `saveq` holds this state. Not yet reached: village, inventory/trade/
-  character screens. Stop/aim/loot input notes are in HANDOVER.md [local].
-
-- Rare start-up crash (`FATAL: SIGSEGV: host fault at 0x1xxxxx000`,
-  ~1 in 25 launches under load; makes screenshot checks report "no
-  screenshots captured"): not reproduced in 30 launches under 6 CPU-load
-  processes on 2026-12-18. Crash reports now carry HLE history and
-  first-fault snapshots, so the next occurrence should explain itself.
-  A #DE at 0x49F6E6 (the RNG seed scan of C:\ divides by files-found - 1)
-  seen in a stress loop was an artifact: the loop deleted the data dir of
-  a game it failed to kill.
-- `check_music` is flaky (envelope correlation 0.59-0.95, threshold 0.8)
-  on builds with and without the latest changes; cause not yet found.
+  save `saveq` holds this state; from it the hero reaches the village and
+  its dialogue (check_village). Not yet checked: inventory, trade and
+  character screens.
 
 - `tools/check_village.py` is manual (not in run_checks.sh): its fixed
   click timeline depends on game state; frozen save/settings live in
   <data dir>/checks/village/; the route needs re-recording.
 
 ## Next step
-- Crash entering the village from the tutorial area (quicksave saveq):
-  PLAN.md task 1.
+- The village and beyond: talk to its people, then the inventory, trade
+  and character screens (re-record check_village's route first).
 - CPU footprint: the remaining main-thread time is the game's own code
   (~60%), HLE (~18%: Blt, Flip, GDI text) and native T&L (~14%); next the
   cheaper HLE wins (GDI text caching, per-pixel Blt loops). The
   cursor readback stall is left as is (the game composes its cursor on the
   CPU with AND/OR masks; removing it needs a GPU replacement of that
   routine for ~2.5% CPU).
-- Frame pacing: lock presents to vsync instead of the timer grid (two
-  unsynchronised 60 Hz grids judder when their phases meet).
+- Frame pacing: confirm by eye on a 60 Hz external display and in
+  fullscreen (measured only on the 120 Hz built-in panel, windowed).
 - Manual check with real mouse input (no BACKGROUND): left-click walk,
   right-click, double-click (run), camera keys; listen to sound/voice.
 - Continue the tutorial with `tools/ei_drive.sh` toward its people

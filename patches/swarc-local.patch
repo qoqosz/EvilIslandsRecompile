@@ -1,8 +1,18 @@
 diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
-index 2a8be39..f1aecb5 100644
+index 2a8be39..7f17286 100644
 --- a/ARCHITECTURE.md
 +++ b/ARCHITECTURE.md
-@@ -122,6 +122,19 @@ are the exception: changing those still recompiles every game.
+@@ -92,7 +92,8 @@ A PC game project adds this repository with `add_subdirectory()`, links
+ its lifted code with `recomp_add_lifted()`, and fills a
+ `recomp::win32::GameConfig` in its `main()`:
+ - `id`: per-user data directory ($XDG_DATA_HOME/<id>) and the prefix of
+-  dev/test switches (<ID>_TRACE, <ID>_TEST_INPUT, ...);
++  settings' environment variables (<ID>_TRACE, <ID>_TEST_INPUT, ...; see
++  "Settings");
+ - `guest_dir`, `exe_name`: where the game believes it is installed;
+ - `registry`: what the retail installer would have written;
+ - hooks for the rare behaviour that needs game knowledge (e.g.
+@@ -122,6 +123,19 @@ are the exception: changing those still recompiles every game.
  - Logging (runtime/log.h) is in the base library recomp_log, under
    everything else; the x86 runtime adds the guest state, backtraces and
    crash file to FatalF through `g_fatal_report`.
@@ -22,7 +32,7 @@ index 2a8be39..f1aecb5 100644
  
  Console platforms (on the PowerPC core first: src/ppc/ARCHITECTURE.md,
  "Lifted modules") go one step further: a lifted module is a shared
-@@ -393,6 +406,18 @@ against the hardware):
+@@ -393,6 +407,18 @@ against the hardware):
  - FLD/FST m32/m64 of zero and normal values (FST rounding with RC, the
    result staying normal), and FCOM of zero and normal values (an integer
    compare of exponent and significand), inline;
@@ -41,7 +51,7 @@ index 2a8be39..f1aecb5 100644
  - fsin/fcos/fsincos: series in 128-bit fixed point, used only when the
    result is further than 2^-100 from any rounding boundary.
  
-@@ -458,8 +483,12 @@ doubles (x87.h, "host doubles"; lifter: EmitX87Double):
+@@ -458,8 +484,12 @@ doubles (x87.h, "host doubles"; lifter: EmitX87Double):
  - At the end the doubles are converted back and the normal write-back
    stores them.
  - Stores of a double do not exit: an m32 store outside float's normal
@@ -56,7 +66,7 @@ index 2a8be39..f1aecb5 100644
  
  Range. Every value a double holds is zero, or has a magnitude in
  [2^-511, 2^512). Such a value has at most 53 significand bits and is a
-@@ -837,8 +866,12 @@ game's back. What games see and what the host shows:
+@@ -837,8 +867,12 @@ game's back. What games see and what the host shows:
  - Modes (EnumDisplaySettings, ChangeDisplaySettings, DirectDraw's
    EnumDisplayModes; one list, `DisplayModeSizes()`): the classic 4:3 and
    5:4 sizes, common wide ones (1280x720 to 3840x2160) and the desktop's
@@ -70,7 +80,7 @@ index 2a8be39..f1aecb5 100644
  - Host fullscreen: a visible top-level window that covers the whole
    screen the game sees (a popup at a switched mode, a borderless window
    at the desktop's size, DirectDraw exclusive mode) goes fullscreen on
-@@ -853,12 +886,18 @@ game's back. What games see and what the host shows:
+@@ -853,12 +887,18 @@ game's back. What games see and what the host shows:
    compositor (Wayland emulates mode switches by scaling) never stretches
    it. The cursor clip and focus handling are those of any window: a
    clip is in the game's screen coordinates, whatever the host window's
@@ -91,6 +101,72 @@ index 2a8be39..f1aecb5 100644
    blit into the fitted rectangle; d3d9: a swap chain of the window's
    size, recreated with a device Reset when the window changes size).
    The bars appear when the mode's aspect differs from the screen's (4:3
+@@ -903,6 +943,50 @@ rate (within 1%), the median wake-up lateness, the CPU use and the
+ late-frame rule; on an idle host wake-ups land 15-30 us (Linux) or
+ 20-80 us (macOS, Apple silicon) after the deadline.
+ 
++Presents (gfx::PresentWithDevAids) are capped by the same kind of grid
++(GameConfig::max_fps, <ID>_MAX_FPS), and where the host reports the
++display's vsync times the grid is the display's (<ID>_PACING=display,
++the default; timer: the timer grid). gfx/display_clock.h follows the
++display under the game's window: on macOS a CoreVideo display link
++publishes each upcoming vsync's time and number (a sequence lock; times
++moved onto SDL_GetTicksNS's clock), and the window's display is checked
++twice a second; elsewhere there are none. With them a frame lasts a whole
++number of refreshes (gfx/vsync_grid.h: the nearest to the cap's period
++when within 1%, one refresh for a cap above the refresh rate; no fit,
++e.g. 60 fps on 75 Hz or 25 fps on 120 Hz: the timer) and is presented half a refresh before
++a vsync, the grid re-snapped to the latest reported vsync every frame.
++Timing noise below half a refresh then never moves a frame to another
++vsync, so each frame is shown for the same number of refreshes. A timer
++grid drifts against the display's: whenever the two came into phase,
++noise put presents on either side of a vsync and frames were shown for
++n - 1 and n + 1 refreshes in turn (judder; on a 120 Hz display at 60 fps,
++1.5% of frames, in bursts, against 0.03%). The SDL_GPU device's mailbox
++emulation (one shown frame per refresh, on its own grid) stands aside for
++display-paced presents, which come at most one per refresh and are each
++meant to be shown. <ID>_FPS_REPORT prints the cadence (refreshes per
++shown frame, counted from the vsync after each present) and presents not
++shown. tests/vsync_grid_test checks the arithmetic and, on a simulated
++display, that display pacing keeps one cadence where a timer judders.
++
++### Settings
++Every switch a layer reads is a setting, read with Env("NAME")
++(runtime/env.h): the environment variable <ID>_NAME when it is set (even
++empty), else the settings file's value, else null (the built-in
++default). Each source file that reads settings declares them next to the
++reads (`DeclareSettings`, runtime/settings.h: name, section, values,
++help; a static object that only records them). The game loads its file
++before anything reads a setting (`LoadSettingsFile`; a game's main also
++calls SetEnvId first when it reads settings before RunProcess). The file
++is INI: `[section]` lines group keys for the reader without changing
++their meaning, keys are names in any case, values are the rest of the
++line (trimmed, quotes removed); undeclared keys and malformed lines are
++reported and ignored. `SettingsTemplate` writes every declared setting
++commented out with its help, grouped by section (game, display, audio,
++input, performance, debug, test), for a game to put in place on first
++start (`WriteSettingsTemplateIfMissing`, never over an existing file);
++`PrintSettings` lists values and their sources. tests/settings_test
++checks precedence, the syntax and the template.
++
+ ### HLE surface
+ - kernel32: heap/virtual memory in the arena, files with case-insensitive
+   path mapping onto the game dir, MapViewOfFile as mmap into the arena,
+diff --git a/CLAUDE.md b/CLAUDE.md
+index da67ce0..0802e2e 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -102,7 +102,9 @@ OS or middleware API goes here, even when a game is where it came up.
+   The only place game projects are named here is Layout above; their
+   list and status live on the project site (sibling checkout
+   ../SwARc.site), which README.md links to.
+-- Dev/test switches are read with Env("NAME") (the game's <ID>_NAME),
++- Settings and dev/test switches are read with Env("NAME") (the game's
++  <ID>_NAME, else its settings file) and declared next to the read with
++  DeclareSettings (runtime/settings.h),
+   never getenv with a hard-coded prefix, and never at static-init time.
+ - Every import needs an explicit HLE handler; an unhandled one is fatal
+   by design. No catch-all stubs that return 0.
 diff --git a/CMakeLists.txt b/CMakeLists.txt
 index 7e237d1..f2eebd2 100644
 --- a/CMakeLists.txt
@@ -104,23 +180,38 @@ index 7e237d1..f2eebd2 100644
    src/x86/process.cpp
    src/x86/hle.cpp
 diff --git a/cmake/host.cmake b/cmake/host.cmake
-index e30b55d..4e3ad30 100644
+index e30b55d..5d0d188 100644
 --- a/cmake/host.cmake
 +++ b/cmake/host.cmake
-@@ -53,6 +53,7 @@ add_library(recomp_gfx SHARED
+@@ -24,8 +24,9 @@ set(RECOMP_LLVM_ROOT "${_llvm_default}" CACHE PATH
+ # game project sets the default; recomp_d3d7 exists only when it is set.
+ set(DXVK_NATIVE_DIR "" CACHE PATH "dxvk-native install prefix")
+ 
+-# Logging and dev switches (runtime/log.h, runtime/env.h).
+-add_library(recomp_log SHARED src/runtime/log.cpp src/runtime/env.cpp)
++# Logging, settings and dev switches (runtime/log.h, runtime/env.h,
++# runtime/settings.h).
++add_library(recomp_log SHARED src/runtime/log.cpp src/runtime/env.cpp src/runtime/settings.cpp)
+ target_include_directories(recomp_log PUBLIC src)
+ target_compile_features(recomp_log PUBLIC cxx_std_20)
+ 
+@@ -52,7 +53,9 @@ add_library(recomp_gfx SHARED
+   src/runtime/gfx/format.cpp
    src/runtime/gfx/device.cpp
    src/runtime/gfx/present.cpp
++  src/runtime/gfx/display_clock.cpp
    src/runtime/gfx/gpu_device.cpp
 +  src/runtime/gfx/host_window.cpp
    src/runtime/gfx/shader_compile.cpp)
  target_include_directories(recomp_gfx PUBLIC src)
  target_compile_features(recomp_gfx PUBLIC cxx_std_20)
-@@ -67,6 +68,8 @@ if(APPLE)
+@@ -67,6 +70,9 @@ if(APPLE)
    find_package(spirv_cross_glsl CONFIG REQUIRED)
    find_package(spirv_cross_msl CONFIG REQUIRED)
    target_link_libraries(recomp_gfx PRIVATE spirv-cross-msl)
-+  # Window chrome through the Objective-C runtime (gfx/host_window.cpp).
-+  target_link_libraries(recomp_gfx PRIVATE objc)
++  # Window chrome through the Objective-C runtime (gfx/host_window.cpp);
++  # the display's vsync times (gfx/display_clock.cpp).
++  target_link_libraries(recomp_gfx PRIVATE objc "-framework CoreVideo" "-framework ApplicationServices")
  endif()
  # SDL_GPU's shaders, one GLSL source per stage (gfx/shaders): glslang
  # compiles it to SPIR-V for Vulkan; for Metal, SPIRV-Cross turns a build
@@ -466,10 +557,10 @@ index 907ecda..c032ef0 100644
  // rate; the timing statistics are zero.
  HLE_NAMED("binkw32.dll", "_BinkGetRealtime@12", BinkGetRealtime, 3) {
 diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
-index ba9ae15..0cd4005 100644
+index ba9ae15..c8a05d7 100644
 --- a/platforms/win32/src/win32/d3d7.cpp
 +++ b/platforms/win32/src/win32/d3d7.cpp
-@@ -10,9 +10,12 @@
+@@ -10,15 +10,27 @@
  // ARCHITECTURE.md). We do the same to the guest FPU and log it.
  
  #include <algorithm>
@@ -482,7 +573,22 @@ index ba9ae15..0cd4005 100644
  #include <vector>
  
  #include "runtime/log.h"
-@@ -44,6 +47,29 @@ struct VertexBuffer : com::Object {
+ #include "win32/ddraw_impl.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"CHECK_INDICES", "debug", "0 | 1",
++     "Reports indexed draws whose indices reach past the vertices they pass."},
++};
++}  // namespace
+ 
+ namespace recomp::ddraw {
+ 
+@@ -44,6 +56,29 @@ struct VertexBuffer : com::Object {
    }
  };
  
@@ -512,7 +618,7 @@ index ba9ae15..0cd4005 100644
  struct Device : com::Object {
    uint32_t d3d = 0;       // IDirect3D7 guest pointer
    Surface* target = nullptr;
-@@ -56,6 +82,10 @@ struct Device : com::Object {
+@@ -56,6 +91,10 @@ struct Device : com::Object {
    std::map<uint32_t, guest::D3DLIGHT7> lights;
    std::map<uint32_t, bool> light_on;
    float clip_planes[32][4] = {};
@@ -523,7 +629,7 @@ index ba9ae15..0cd4005 100644
    // The render and texture stage states, transforms, lights, ... set so
    // far over Direct3D's defaults: what draws are made with (DrawFf) and
    // what the Get* methods return.
-@@ -171,6 +201,8 @@ namespace {
+@@ -171,6 +210,8 @@ namespace {
  
  using namespace ddraw;
  
@@ -532,7 +638,7 @@ index ba9ae15..0cd4005 100644
  // ---- IDirect3D7 -------------------------------------------------------------------
  
  HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
-@@ -320,9 +352,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -320,9 +361,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
      d3d = d->d3d;
      std::memcpy(textures, d->textures, sizeof textures);
    }
@@ -548,7 +654,7 @@ index ba9ae15..0cd4005 100644
      for (uint32_t t : textures)
        if (t) com::Release(t);
      if (surf) com::Release(surf);
-@@ -416,6 +454,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
+@@ -416,6 +463,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTransform", D3DD7_SetTransform, 3) {
    Device* d = Dev(c);
    const guest::D3DMATRIX& m = *G<guest::D3DMATRIX>(Arg(c, 2));
@@ -556,7 +662,7 @@ index ba9ae15..0cd4005 100644
    d->transforms[Arg(c, 1)] = m;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &m, 64);
    return D3D_OK;
-@@ -439,6 +478,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -439,6 +487,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
    for (int i = 0; i < 4; i++)
      for (int j = 0; j < 4; j++)
        for (int k = 0; k < 4; k++) r.m[i][j] += b.m[i][k] * a.m[k][j];
@@ -564,7 +670,7 @@ index ba9ae15..0cd4005 100644
    d->transforms[Arg(c, 1)] = r;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &r, 64);
    return D3D_OK;
-@@ -446,6 +486,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -446,6 +495,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetViewport", D3DD7_SetViewport, 2) {
    Device* d = Dev(c);
@@ -572,7 +678,7 @@ index ba9ae15..0cd4005 100644
    d->viewport = *G<guest::D3DVIEWPORT7>(Arg(c, 1));
    const auto& v = d->viewport;
    d->ff.viewport = {v.dwX, v.dwY, v.dwWidth, v.dwHeight, v.dvMinZ, v.dvMaxZ};
-@@ -459,6 +500,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
+@@ -459,6 +509,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetMaterial", D3DD7_SetMaterial, 2) {
    Device* d = Dev(c);
@@ -580,7 +686,7 @@ index ba9ae15..0cd4005 100644
    d->material = *G<guest::D3DMATERIAL7>(Arg(c, 1));
    static_assert(sizeof d->ff.material == sizeof d->material);
    std::memcpy(&d->ff.material, &d->material, sizeof d->material);
-@@ -491,9 +533,101 @@ void SyncLights(Device& d) {
+@@ -491,9 +542,101 @@ void SyncLights(Device& d) {
    }
  }
  
@@ -682,7 +788,7 @@ index ba9ae15..0cd4005 100644
    d->lights[Arg(c, 1)] = l;
    SyncLights(*d);
    return D3D_OK;
-@@ -509,6 +643,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
+@@ -509,6 +652,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::LightEnable", D3DD7_LightEnable, 3) {
    Device* d = Dev(c);
@@ -690,7 +796,7 @@ index ba9ae15..0cd4005 100644
    d->light_on[Arg(c, 1)] = Arg(c, 2) != 0;
    SyncLights(*d);
    return D3D_OK;
-@@ -524,6 +659,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
+@@ -524,6 +668,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
    Device* d = Dev(c);
    uint32_t s = Arg(c, 1), v = Arg(c, 2);
    if (s >= 256) return D3D_OK;
@@ -698,7 +804,7 @@ index ba9ae15..0cd4005 100644
    d->ff.rs[s] = v;
    return D3D_OK;
  }
-@@ -539,6 +675,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
+@@ -539,6 +684,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
    Device* d = Dev(c);
    uint32_t st = Arg(c, 1), type = Arg(c, 2), v = Arg(c, 3);
    if (st >= 8 || type >= 33) return D3D_OK;
@@ -709,7 +815,7 @@ index ba9ae15..0cd4005 100644
    d->ff.tss[st][type] = v;
    // D3DTSS_ADDRESS sets the addressing of both u and v.
    if (type == 12) d->ff.tss[st][13] = d->ff.tss[st][14] = v;
-@@ -558,6 +698,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
+@@ -558,6 +707,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
    if (st >= 8) return D3DERR_INVALIDCALL;
    Surface* s = surf ? com::As<Surface>(surf) : nullptr;
    if (surf && !s) return D3DERR_INVALIDCALL;
@@ -717,7 +823,7 @@ index ba9ae15..0cd4005 100644
    if (surf) com::AddRef(surf);
    if (d->textures[st]) com::Release(d->textures[st]);
    d->textures[st] = surf;
-@@ -574,6 +715,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
+@@ -574,6 +724,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
    return D3D_OK;
  }
  
@@ -790,7 +896,7 @@ index ba9ae15..0cd4005 100644
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
    Wr32(Arg(c, 1), 1);
    return D3D_OK;
-@@ -583,6 +790,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
+@@ -583,6 +799,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
    Device* d = Dev(c);
    uint32_t i = Arg(c, 1);
    if (i >= 32) return D3DERR_INVALIDCALL;
@@ -798,6 +904,65 @@ index ba9ae15..0cd4005 100644
    std::memcpy(d->clip_planes[i], GPtr(Arg(c, 2)), 16);
    if (i < 8) std::memcpy(d->ff.clip[i], d->clip_planes[i], 16);
    return D3D_OK;
+diff --git a/platforms/win32/src/win32/d3d9.cpp b/platforms/win32/src/win32/d3d9.cpp
+index 03cc9b9..2868189 100644
+--- a/platforms/win32/src/win32/d3d9.cpp
++++ b/platforms/win32/src/win32/d3d9.cpp
+@@ -26,6 +26,16 @@
+ #include "win32/user32_window.h"
+ #include "x86/present.h"
+ #include "x86/x87.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"VSYNC", "display", "0 | 1",
++     "1: every present waits for the display (true vsync; can stall when the window is hidden). "
++     "Default 0: presents never wait, and are still timed to the display (see PACING)."},
++};
++}  // namespace
+ 
+ namespace recomp::d3d9 {
+ 
+diff --git a/platforms/win32/src/win32/d3d9_resource.cpp b/platforms/win32/src/win32/d3d9_resource.cpp
+index e03b6bd..ba0faa0 100644
+--- a/platforms/win32/src/win32/d3d9_resource.cpp
++++ b/platforms/win32/src/win32/d3d9_resource.cpp
+@@ -16,6 +16,14 @@
+ #include "win32/d3d9_impl.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"SHADER_DUMP", "debug", "a directory", "Writes the game's shaders there as they are created."},
++};
++}  // namespace
+ 
+ namespace recomp::d3d9 {
+ 
+diff --git a/platforms/win32/src/win32/d3dx9.cpp b/platforms/win32/src/win32/d3dx9.cpp
+index e1e8748..e7fe7c1 100644
+--- a/platforms/win32/src/win32/d3dx9.cpp
++++ b/platforms/win32/src/win32/d3dx9.cpp
+@@ -23,6 +23,14 @@
+ #include "win32/d3d9_impl.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"SHADER_DUMP", "debug", "a directory", "Writes the game's shaders there as they are created."},
++};
++}  // namespace
+ 
+ namespace recomp::hle {
+ namespace {
 diff --git a/platforms/win32/src/win32/dblclick.h b/platforms/win32/src/win32/dblclick.h
 new file mode 100644
 index 0000000..13bcd29
@@ -855,10 +1020,10 @@ index 0000000..13bcd29
 +
 +}  // namespace recomp
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
-index 34266a6..92d30a0 100644
+index 34266a6..54d68dd 100644
 --- a/platforms/win32/src/win32/ddraw.cpp
 +++ b/platforms/win32/src/win32/ddraw.cpp
-@@ -28,6 +28,7 @@
+@@ -28,12 +28,23 @@
  #include "runtime/gfx/present.h"
  #include "runtime/log.h"
  #include "win32/ddraw_impl.h"
@@ -866,7 +1031,23 @@ index 34266a6..92d30a0 100644
  #include "win32/hle.h"
  #include "win32/input_state.h"
  #include "win32/kernel32_state.h"
-@@ -43,7 +44,10 @@ using guest::DDSURFACEDESC2;
+ #include "win32/user32_window.h"
+ #include "x86/present.h"
+ #include "x86/watchdog.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"VSYNC", "display", "0 | 1",
++     "1: every present waits for the display (true vsync; can stall when the window is hidden). "
++     "Default 0: presents never wait, and are still timed to the display (see PACING)."},
++};
++}  // namespace
+ 
+ namespace recomp::ddraw {
+ 
+@@ -43,7 +54,10 @@ using guest::DDSURFACEDESC2;
  namespace {
  
  constexpr guest::GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
@@ -877,7 +1058,7 @@ index 34266a6..92d30a0 100644
  constexpr guest::GUID kIID_IDirectDrawGammaControl = {0x69C11C3E, 0xB46B, 0x11D1, {0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E}};
  
  // GameConfig::video_memory_mb, with 8 MB in use (the primary surface).
-@@ -312,7 +316,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
+@@ -312,7 +326,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
      w = PrimaryWidth();
      h = PrimaryHeight();
      fmt = PrimaryFormat();
@@ -888,7 +1069,7 @@ index 34266a6..92d30a0 100644
      auto prim = NewSurface(Surface::Kind::Primary, w, h, fmt,
                             caps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM |
                                 DDSCAPS_FRONTBUFFER,
-@@ -443,6 +449,39 @@ bool InSurface(const guest::RECT& r, const Surface& s) {
+@@ -443,6 +459,39 @@ bool InSurface(const guest::RECT& r, const Surface& s) {
           r.right <= s.width && r.bottom <= s.height;
  }
  
@@ -928,7 +1109,7 @@ index 34266a6..92d30a0 100644
  // Memory-to-memory blit with optional stretch (nearest) and source key.
  void BlitMem(Surface& dst, const guest::RECT& dr, Surface& src,
               const guest::RECT& sr, bool key, uint32_t keyval) {
-@@ -616,6 +655,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
+@@ -616,6 +665,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
    return DD_OK;
  }
  
@@ -949,7 +1130,7 @@ index 34266a6..92d30a0 100644
  HLE("ddraw.dll", DirectDrawCreateEx, 4) {
    uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
    if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
-@@ -632,7 +685,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+@@ -632,7 +695,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -960,7 +1141,7 @@ index 34266a6..92d30a0 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -802,7 +857,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
+@@ -802,7 +867,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::QueryInterface", DDS7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -972,7 +1153,7 @@ index 34266a6..92d30a0 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -965,6 +1023,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
+@@ -965,6 +1033,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
    guest::RECT dr = ReadRect(drect, *dst);
    guest::RECT sr = src ? ReadRect(srect, *src) : guest::RECT{};
    if (!InSurface(dr, *dst) || (src && !InSurface(sr, *src))) return DDERR_INVALIDRECT;
@@ -980,7 +1161,7 @@ index 34266a6..92d30a0 100644
    return BltImpl(*dst, dr, src, sr, key, keyval, fill, zfill, fillv);
  }
  
-@@ -978,6 +1037,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
+@@ -978,6 +1047,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
    if (!InSurface(sr, *src) || x > dst->width || y > dst->height) return DDERR_INVALIDRECT;
    guest::RECT dr{x, y, x + (sr.right - sr.left), y + (sr.bottom - sr.top)};
    if (!InSurface(dr, *dst)) return DDERR_INVALIDRECT;
@@ -988,7 +1169,7 @@ index 34266a6..92d30a0 100644
    bool key = (flags & 1) && src->has_ck_src;  // DDBLTFAST_SRCCOLORKEY
    return BltImpl(*dst, dr, src, sr, key, src->ck_src.dwColorSpaceLowValue,
                   false, false, 0);
-@@ -1015,8 +1075,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+@@ -1015,8 +1085,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
    return DDERR_NOCOLORKEY;
  }
  
@@ -4352,10 +4533,10 @@ index 4aa597a..7172a21 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..4fd4990 100644
+index d72bda4..97070b2 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
-@@ -26,9 +26,13 @@
+@@ -26,13 +26,46 @@
  
  #include "runtime/display.h"
  #include "runtime/log.h"
@@ -4369,7 +4550,40 @@ index d72bda4..4fd4990 100644
  #include "win32/user32_window.h"
  #include "win32/win32.h"
  #include "runtime/gfx/present.h"
-@@ -427,6 +431,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
+ #include "x86/watchdog.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"FULLSCREEN", "display", "window | desktop | exclusive",
++     "How the game is shown: in a window, borderless fullscreen on the desktop, or in an "
++     "exclusive display mode. Unset: the game's default (automated runs: window)."},
++    {"WINDOW_SCALE", "display", "0 to 16",
++     "Window size in points per game pixel (1: an 800x600 game is an 800x600-point window; "
++     "0: pixel for pixel). Unset: the game's default."},
++    {"DESKTOP", "test", "WxH", "The desktop size the game sees, in pixels."},
++    {"TEST_INPUT", "test", "a file",
++     "Scripted input: lines '<seconds> <command> ...' (pointer, click, doubleclick, move, "
++     "wheel, key, shot)."},
++    {"TEST_INPUT_FOLLOW", "test", "0 | 1",
++     "1: keep reading TEST_INPUT as it grows (lines '+<seconds> ...' are relative to when read)."},
++    {"TEST_FOCUS", "test", "lost,regained (seconds)",
++     "Makes the window lose focus and get it back at those times."},
++    {"TEST_STALL", "test", "at,length (seconds)", "Stalls the game's thread at that time, for that long."},
++    {"PUMP_LOG", "debug", "0 | 1", "Reports stretches in which window events were not served."},
++    {"HOST_CURSOR", "display", "0 | 1",
++     "1: the mouse pointer is the system's, made from the game's own image (smooth, keeps "
++     "moving while a level loads); 0: the game draws it in its frames. Unset: the game's default "
++     "(automated runs: 0)."},
++    {"HOST_CURSOR_LOG", "debug", "0 | 1", "Reports when the system cursor stands in for the game's."},
++    {"HOST_CURSOR_DUMP", "debug", "a directory", "Saves each new cursor image there as a BMP."},
++};
++}  // namespace
+ 
+ namespace recomp {
+ 
+@@ -427,6 +460,10 @@ void ActivateApp(uint32_t hwnd, bool active) {
    Post(hwnd, active ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
  }
  
@@ -4380,7 +4594,7 @@ index d72bda4..4fd4990 100644
  void HandleSdlEvent(const SDL_Event& e) {
    switch (e.type) {
      case SDL_EVENT_QUIT: {
-@@ -455,6 +463,21 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -455,6 +492,21 @@ void HandleSdlEvent(const SDL_Event& e) {
        uint8_t vk = VkFromScancode(e.key.scancode);
        if (!h || !vk) break;
        bool down = e.type == SDL_EVENT_KEY_DOWN;
@@ -4402,7 +4616,7 @@ index d72bda4..4fd4990 100644
        bool was_down = g_key_down[GenericVk(vk)];
        SetKey(vk, down);
        SetKey(GenericVk(vk), down);
-@@ -521,7 +544,16 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -521,7 +573,16 @@ void HandleSdlEvent(const SDL_Event& e) {
        }
        AttachClip();
        bool clipped = g_clip.on && g_clip.hwnd == h;
@@ -4420,7 +4634,7 @@ index d72bda4..4fd4990 100644
          // Virtual cursor: the game recentres it with SetCursorPos every
          // frame and steers its own pointer by the difference, as on a
          // fullscreen Windows desktop. Real motion moves the virtual
-@@ -585,7 +617,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -585,7 +646,11 @@ void HandleSdlEvent(const SDL_Event& e) {
        {
          std::lock_guard<std::recursive_mutex> l(g_mu);
          Window* w = Win(h);
@@ -4433,7 +4647,7 @@ index d72bda4..4fd4990 100644
        }
        uint32_t msg = !down ? base + 1 : dbl ? base + 2 : base;
        Post(h, msg, MouseKeys(), MkLparam(x, y));
-@@ -607,7 +643,11 @@ void HandleSdlEvent(const SDL_Event& e) {
+@@ -607,7 +672,11 @@ void HandleSdlEvent(const SDL_Event& e) {
  }
  
  // Writes a guest MSG.
@@ -4445,7 +4659,7 @@ index d72bda4..4fd4990 100644
    Wr32(va + 0, m.hwnd);
    Wr32(va + 4, m.msg);
    Wr32(va + 8, m.wparam);
-@@ -651,8 +691,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
+@@ -651,8 +720,13 @@ bool TakeMessage(uint32_t hwnd, uint32_t lo, uint32_t hi, bool remove, Msg* out)
  }
  
  
@@ -4459,7 +4673,7 @@ index d72bda4..4fd4990 100644
    static const F f = [] {
      const char* e = Env("FULLSCREEN");
      if (!e || !*e) return Background() ? F::Window : Game().fullscreen;
-@@ -664,16 +709,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
+@@ -664,16 +738,64 @@ win32::GameConfig::Fullscreen FullscreenPolicy() {
    return f;
  }
  
@@ -4525,7 +4739,7 @@ index d72bda4..4fd4990 100644
  // The screen a window would cover: the display mode in exclusive mode,
  // else the screen the game sees.
  void ScreenFor(const Window& w, int* sw, int* sh) {
-@@ -756,10 +849,27 @@ void UpdateFullscreen(uint32_t hwnd) {
+@@ -756,10 +878,27 @@ void UpdateFullscreen(uint32_t hwnd) {
        std::fprintf(stderr, "user32: window %X fullscreen for a %dx%d screen\n", hwnd, sw, sh);
    } else {
      SDL_SetWindowFullscreen(sdl, false);
@@ -4554,7 +4768,7 @@ index d72bda4..4fd4990 100644
  void UpdateFullscreenAll() {
    std::vector<uint32_t> hwnds;
    {
-@@ -858,20 +968,146 @@ void InjectTestFocus() {
+@@ -858,20 +997,146 @@ void InjectTestFocus() {
  //   <t> pointer <x> <y>   the host pointer is at client pixel (x, y)
  //                         (the game's cursor should follow it exactly),
  //                         independent of how the frame is shown
@@ -4705,7 +4919,7 @@ index d72bda4..4fd4990 100644
    if (!loaded) {
      loaded = true;
      t0 = SDL_GetTicks();
-@@ -882,82 +1118,36 @@ void InjectTestInput() {
+@@ -882,82 +1147,36 @@ void InjectTestInput() {
        WarnF("TEST_INPUT: cannot open %s\n", path);
        return;
      }
@@ -4812,7 +5026,7 @@ index d72bda4..4fd4990 100644
    SDL_WindowID id = 0;
    {
      std::lock_guard<std::recursive_mutex> l(g_mu);
-@@ -968,6 +1158,11 @@ void InjectTestInput() {
+@@ -968,6 +1187,11 @@ void InjectTestInput() {
    // At most one motion per pump, so each lands in its own game frame.
    bool moved = false;
    while (next < q.size() && q[next].t <= t) {
@@ -4824,7 +5038,7 @@ index d72bda4..4fd4990 100644
      SDL_Event e = q[next].e;
      if (e.type == SDL_EVENT_MOUSE_MOTION) {
        if (moved) break;
-@@ -1013,9 +1208,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
+@@ -1013,9 +1237,10 @@ uint32_t CreateSdl2Window(const std::string& title_utf8, int w, int h, SDL_Windo
                            SDL_Window** sdl) {
    EnsureSdlVideo();
    Window win;
@@ -4836,7 +5050,7 @@ index d72bda4..4fd4990 100644
    win.title = title_utf8;
    win.w = w;
    win.h = h;
-@@ -1053,9 +1249,20 @@ void DeliverHostEvent(const SDL_Event& e) {
+@@ -1053,9 +1278,20 @@ void DeliverHostEvent(const SDL_Event& e) {
  
  }  // namespace
  
@@ -4857,7 +5071,7 @@ index d72bda4..4fd4990 100644
    SDL_Event e;
    while (SDL_PollEvent(&e)) {
      // Automated runs take input only from <ID>_TEST_INPUT: their windows
-@@ -1073,9 +1280,20 @@ void PumpHostEvents() {
+@@ -1073,9 +1309,20 @@ void PumpHostEvents() {
    }
    InjectTestFocus();
    InjectTestInput();
@@ -4878,7 +5092,7 @@ index d72bda4..4fd4990 100644
  uint32_t DcForWindow(uint32_t hwnd) { return hwnd ? 0x40000000u | hwnd : 0x00D00001u; }
  
  uint32_t WindowForDc(uint32_t hdc) { return hdc & 0x40000000u ? hdc & ~0x40000000u : 0; }
-@@ -1086,6 +1304,182 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+@@ -1086,6 +1333,182 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
    return w ? w->sdl : nullptr;
  }
  
@@ -5061,7 +5275,7 @@ index d72bda4..4fd4990 100644
  void SetExclusiveMode(uint32_t hwnd, int w, int h) {
    SDL_Window* sdl;
    {
-@@ -1096,8 +1490,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+@@ -1096,8 +1519,9 @@ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
      win->mode_h = h;
      sdl = win->fullscreen ? nullptr : win->sdl;
    }
@@ -5072,7 +5286,7 @@ index d72bda4..4fd4990 100644
  }
  
  void ShowWindowNoActivate(uint32_t hwnd) {
-@@ -1120,11 +1515,26 @@ std::vector<ModeSize> DisplayModeSizes() {
+@@ -1120,11 +1544,26 @@ std::vector<ModeSize> DisplayModeSizes() {
        {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {3440, 1440},
        {3840, 2160}};
    EnsureSdlVideo();
@@ -5104,7 +5318,7 @@ index d72bda4..4fd4990 100644
    std::sort(v.begin(), v.end(),
              [](const ModeSize& a, const ModeSize& b) { return a.w != b.w ? a.w < b.w : a.h < b.h; });
    v.erase(std::unique(v.begin(), v.end(),
-@@ -1151,6 +1561,16 @@ std::string ClassKey(uint32_t name) {
+@@ -1151,6 +1590,16 @@ std::string ClassKey(uint32_t name) {
    return name < 0x10000 ? "#" + std::to_string(name) : Lower(GStr(name));
  }
  
@@ -5121,7 +5335,7 @@ index d72bda4..4fd4990 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1634,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1214,7 +1663,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -5130,7 +5344,7 @@ index d72bda4..4fd4990 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,10 +1673,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1702,11 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
@@ -5143,7 +5357,7 @@ index d72bda4..4fd4990 100644
    }
    uint32_t hwnd = win.hwnd;
    {
-@@ -1326,6 +1747,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1776,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -5151,7 +5365,7 @@ index d72bda4..4fd4990 100644
    return 1;
  }
  
-@@ -1461,7 +1883,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
+@@ -1461,7 +1912,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
      // a fullscreen one the screen's.
      sdl = win->mode_w || win->fullscreen ? nullptr : win->sdl;
    }
@@ -5160,7 +5374,7 @@ index d72bda4..4fd4990 100644
    if (moved || sized) UpdateFullscreen(hwnd);
    if (sized) Send(hwnd, WM_SIZE, 0, MkLparam(cw, ch));
    if (moved) Send(hwnd, WM_MOVE, 0, MkLparam(x, y));
-@@ -1583,7 +2005,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +2034,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -5169,7 +5383,7 @@ index d72bda4..4fd4990 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +2027,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +2056,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -5178,7 +5392,7 @@ index d72bda4..4fd4990 100644
    return 1;
  }
  
-@@ -1734,6 +2156,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +2185,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -5191,7 +5405,7 @@ index d72bda4..4fd4990 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -2133,12 +2561,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2590,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -5205,7 +5419,7 @@ index d72bda4..4fd4990 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2722,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2751,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -5230,7 +5444,7 @@ index d72bda4..4fd4990 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2747,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2776,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -6012,10 +6226,10 @@ index 0000000..f2bf02c
 +  return 0;
 +}
 diff --git a/src/runtime/audio/mixer.cpp b/src/runtime/audio/mixer.cpp
-index 2331e6a..bb14ff1 100644
+index 2331e6a..7f19ada 100644
 --- a/src/runtime/audio/mixer.cpp
 +++ b/src/runtime/audio/mixer.cpp
-@@ -5,8 +5,10 @@
+@@ -5,9 +5,21 @@
  #include <algorithm>
  #include <array>
  #include <cmath>
@@ -6024,9 +6238,20 @@ index 2331e6a..bb14ff1 100644
  
 +#include "runtime/env.h"
  #include "runtime/log.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"AUDIO_DUMP", "debug", "a file",
++     "Appends everything the audio device plays to this file (raw samples)."},
++};
++}  // namespace
++
  
  namespace recomp::audio {
-@@ -139,6 +141,10 @@ bool Prime(Voice& v) {
+ 
+@@ -139,6 +151,10 @@ bool Prime(Voice& v) {
    return true;
  }
  
@@ -6037,7 +6262,7 @@ index 2331e6a..bb14ff1 100644
  void SDLCALL AudioCallback(void* ud, SDL_AudioStream* s, int additional, int) {
    auto* m = static_cast<Mixer*>(ud);
    float buf[kChunk * 2];
-@@ -147,6 +153,7 @@ void SDLCALL AudioCallback(void* ud, SDL_AudioStream* s, int additional, int) {
+@@ -147,6 +163,7 @@ void SDLCALL AudioCallback(void* ud, SDL_AudioStream* s, int additional, int) {
      int n = std::min(frames, kChunk);
      m->Mix(buf, n);
      SDL_PutAudioStreamData(s, buf, n * int(2 * sizeof(float)));
@@ -6045,7 +6270,7 @@ index 2331e6a..bb14ff1 100644
      frames -= n;
    }
  }
-@@ -183,6 +190,10 @@ bool Mixer::Open(int rate) {
+@@ -183,6 +200,10 @@ bool Mixer::Open(int rate) {
      return false;
    }
    Init(rate);  // the device starts paused: no Mix runs yet
@@ -6163,6 +6388,68 @@ index 4d70831..477f10e 100644
  // Headerless sample data, as Miles plays from memory: PCM (8-bit unsigned
  // unless pcm_signed, or 16-bit little-endian) or IMA ADPCM in WAV's block
  // layout (WAVE_FORMAT_IMA_ADPCM, `block_size` bytes per block).
+diff --git a/src/runtime/env.cpp b/src/runtime/env.cpp
+index 3725311..d5ebf0b 100644
+--- a/src/runtime/env.cpp
++++ b/src/runtime/env.cpp
+@@ -1,6 +1,8 @@
+-// runtime/env.h. In the logging library, which everything links.
++// runtime/env.h. In the logging library, which everything links, with
++// runtime/settings.cpp.
+ 
+ #include "runtime/env.h"
++#include "runtime/settings.h"
+ 
+ #include <cctype>
+ #include <cstdint>
+@@ -17,9 +19,14 @@ void SetEnvId(const std::string& id) {
+   g_prefix += '_';
+ }
+ 
+-const char* Env(const char* name) {
++const char* EnvVariable(const char* name) {
+   if (g_prefix.empty()) return nullptr;
+   return std::getenv((g_prefix + name).c_str());
+ }
+ 
++const char* Env(const char* name) {
++  if (const char* e = EnvVariable(name)) return e;
++  return SettingFromFile(name);
++}
++
+ }  // namespace recomp
+diff --git a/src/runtime/env.h b/src/runtime/env.h
+index 7cb8591..d0a79b9 100644
+--- a/src/runtime/env.h
++++ b/src/runtime/env.h
+@@ -1,16 +1,22 @@
+ #pragma once
+-// Dev/test switches: environment variables named <ID>_<SWITCH>, where ID
+-// is the game's id (GameConfig::id) in upper case.
++// Settings and dev/test switches, read by name: the environment variable
++// <ID>_<NAME>, where ID is the game's id (GameConfig::id) in upper case,
++// or else the settings file (runtime/settings.h, which also declares
++// them).
+ 
+ #include <string>
+ 
+ namespace recomp {
+ 
+ // Sets the id switches are read under; the platform calls it once, when
+-// the process starts and before anything reads a switch.
++// the process starts and before anything reads a switch (a game that
++// reads settings before that calls it earlier, with the same id).
+ void SetEnvId(const std::string& id);
+-// Switch `name`: getenv("<ID>_<name>"), e.g. Env("TRACE") reads
+-// GAME_TRACE for id "game". Null if unset or before SetEnvId.
++// Switch `name`: getenv("<ID>_<name>") when that is set (even empty),
++// e.g. Env("TRACE") reads GAME_TRACE for id "game"; else the settings
++// file's value for it; else null.
+ const char* Env(const char* name);
++// The environment variable alone (null if unset or before SetEnvId).
++const char* EnvVariable(const char* name);
+ 
+ }  // namespace recomp
 diff --git a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
 index ed0c602..70a403d 100644
 --- a/src/runtime/gfx/d3d9_device.cpp
@@ -6252,11 +6539,237 @@ index be6084b..74b740d 100644
  // The last frame any device showed, in pixels: the frame's size, the
  // output's (swap chain) and FitRect's result. Zeros before the first.
  struct Presentation {
+diff --git a/src/runtime/gfx/display_clock.cpp b/src/runtime/gfx/display_clock.cpp
+new file mode 100644
+index 0000000..b52041f
+--- /dev/null
++++ b/src/runtime/gfx/display_clock.cpp
+@@ -0,0 +1,140 @@
++// runtime/gfx/display_clock.h.
++//
++// macOS: a CoreVideo display link on the window's display calls back on
++// its own thread before every vsync with the host time that frame will be
++// shown at (the output time stamp) and the display's vsync count; the
++// callback publishes them under a sequence lock. The display is the one
++// under the window's centre (CoreGraphics global coordinates are SDL's
++// screen coordinates on macOS: points, origin at the main display's top
++// left). CVDisplayLink is deprecated as of macOS 15 in favour of
++// CADisplayLink, which needs a run loop on the main thread that the guest
++// does not service; it still works and keeps this free of Objective-C.
++
++#include "runtime/gfx/display_clock.h"
++
++#include <atomic>
++
++#ifdef __APPLE__
++#include <ApplicationServices/ApplicationServices.h>
++#include <CoreVideo/CoreVideo.h>
++#include <mach/mach_time.h>
++#endif
++
++namespace recomp::gfx {
++
++#ifdef __APPLE__
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++
++namespace {
++
++// Published by the display link's thread: seq odd while it writes.
++std::atomic<uint64_t> g_seq{0};
++std::atomic<uint64_t> g_vsync{0};  // SDL ticks ns, 0: none yet
++std::atomic<int64_t> g_index{0};
++std::atomic<uint64_t> g_period{0};
++
++// SDL_GetTicksNS() - host time in ns (both count from boot-relative
++// clocks that run together).
++int64_t g_ticks_minus_host = 0;
++mach_timebase_info_data_t g_tb{};
++
++uint64_t HostNs(uint64_t host) { return uint64_t(__uint128_t(host) * g_tb.numer / g_tb.denom); }
++
++CVReturn OnVsync(CVDisplayLinkRef, const CVTimeStamp*, const CVTimeStamp* out, CVOptionFlags,
++                 CVOptionFlags*, void*) {
++  const uint32_t need = kCVTimeStampHostTimeValid | kCVTimeStampVideoTimeValid |
++                        kCVTimeStampVideoRefreshPeriodValid;
++  if ((out->flags & need) != need || out->videoRefreshPeriod <= 0 || out->videoTimeScale <= 0)
++    return kCVReturnSuccess;
++  const uint64_t t = uint64_t(int64_t(HostNs(out->hostTime)) + g_ticks_minus_host);
++  const uint64_t period =
++      uint64_t(double(out->videoRefreshPeriod) * 1e9 / double(out->videoTimeScale) + 0.5);
++  g_seq.fetch_add(1, std::memory_order_acq_rel);
++  g_vsync.store(t, std::memory_order_relaxed);
++  g_index.store(out->videoTime / out->videoRefreshPeriod, std::memory_order_relaxed);
++  g_period.store(period, std::memory_order_relaxed);
++  g_seq.fetch_add(1, std::memory_order_acq_rel);
++  return kCVReturnSuccess;
++}
++
++SDL_Window* g_window = nullptr;
++CVDisplayLinkRef g_link = nullptr;
++CGDirectDisplayID g_display = kCGNullDirectDisplay;
++uint64_t g_checked = 0;  // last display check, SDL ticks ns
++
++CGDirectDisplayID DisplayUnder(SDL_Window* w) {
++  int x = 0, y = 0, ww = 0, wh = 0;
++  if (!SDL_GetWindowPosition(w, &x, &y) || !SDL_GetWindowSize(w, &ww, &wh)) return kCGNullDirectDisplay;
++  CGDirectDisplayID id = kCGNullDirectDisplay;
++  uint32_t n = 0;
++  if (CGGetDisplaysWithPoint(CGPointMake(x + ww / 2.0, y + wh / 2.0), 1, &id, &n) != kCGErrorSuccess || !n)
++    return CGMainDisplayID();
++  return id;
++}
++
++void Follow(CGDirectDisplayID id) {
++  if (id == g_display && g_link) return;
++  g_vsync.store(0);  // the old display's grid no longer applies
++  if (g_link) {
++    CVDisplayLinkStop(g_link);
++    CVDisplayLinkRelease(g_link);
++    g_link = nullptr;
++  }
++  g_display = id;
++  if (id == kCGNullDirectDisplay) return;
++  if (CVDisplayLinkCreateWithCGDisplay(id, &g_link) != kCVReturnSuccess) {
++    g_link = nullptr;
++    return;
++  }
++  CVDisplayLinkSetOutputCallback(g_link, OnVsync, nullptr);
++  CVDisplayLinkStart(g_link);
++}
++
++}  // namespace
++
++void TrackDisplayOf(SDL_Window* w) {
++  if (!g_tb.denom) {
++    mach_timebase_info(&g_tb);
++    const uint64_t a = SDL_GetTicksNS();
++    const uint64_t h = HostNs(mach_absolute_time());
++    const uint64_t b = SDL_GetTicksNS();
++    g_ticks_minus_host = int64_t((a + b) / 2) - int64_t(h);
++  }
++  g_window = w;
++  Follow(w ? DisplayUnder(w) : kCGNullDirectDisplay);
++  g_checked = SDL_GetTicksNS();
++}
++
++bool CurrentVsyncGrid(VsyncGrid* g) {
++  if (!g_window) return false;
++  const uint64_t now = SDL_GetTicksNS();
++  if (now - g_checked > 500'000'000) {
++    g_checked = now;
++    Follow(DisplayUnder(g_window));
++  }
++  for (int tries = 0; tries < 4; tries++) {
++    const uint64_t s0 = g_seq.load(std::memory_order_acquire);
++    if (s0 & 1) continue;
++    VsyncGrid r;
++    r.vsync_ns = g_vsync.load(std::memory_order_relaxed);
++    r.index = g_index.load(std::memory_order_relaxed);
++    r.period_ns = g_period.load(std::memory_order_relaxed);
++    std::atomic_thread_fence(std::memory_order_acquire);
++    if (g_seq.load(std::memory_order_relaxed) != s0) continue;
++    if (!r.vsync_ns || !r.period_ns) return false;
++    *g = r;
++    return true;
++  }
++  return false;
++}
++
++#pragma clang diagnostic pop
++#else
++
++void TrackDisplayOf(SDL_Window*) {}
++bool CurrentVsyncGrid(VsyncGrid*) { return false; }
++
++#endif
++
++}  // namespace recomp::gfx
+diff --git a/src/runtime/gfx/display_clock.h b/src/runtime/gfx/display_clock.h
+new file mode 100644
+index 0000000..736c8a0
+--- /dev/null
++++ b/src/runtime/gfx/display_clock.h
+@@ -0,0 +1,30 @@
++#pragma once
++// The refresh grid of the display a window is on, for pacing presents to
++// the display instead of to a timer (ARCHITECTURE.md, "Frame pacing").
++
++#include <SDL3/SDL.h>
++
++#include <cstdint>
++
++namespace recomp::gfx {
++
++// A display's vsyncs: the time of one (on SDL_GetTicksNS's clock), its
++// number in the display's own count, and the refresh period (ns). Every
++// vsync is vsync_ns + k * period_ns, numbered index + k.
++struct VsyncGrid {
++  uint64_t vsync_ns = 0;
++  int64_t index = 0;
++  uint64_t period_ns = 0;
++};
++
++// Follows the display `w` is on from now on (null: none). Called where
++// the device is made, on the thread that presents.
++void TrackDisplayOf(SDL_Window* w);
++// The grid of the tracked window's display; false when the host gives no
++// vsync times (only macOS does, through a display link), none has come
++// yet or the window has just moved to another display. On the thread
++// that presents: it also notices the window moving to another display
++// (checked twice a second, from the window's cached position).
++bool CurrentVsyncGrid(VsyncGrid* g);
++
++}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
-index d85a688..cb8699e 100644
+index d85a688..4f8a99f 100644
 --- a/src/runtime/gfx/gpu_device.cpp
 +++ b/src/runtime/gfx/gpu_device.cpp
-@@ -2610,7 +2610,7 @@ void r_color0(inout vec4 c) {
+@@ -34,6 +34,7 @@
+ #include <vector>
+ 
+ #include "runtime/gfx/device.h"
++#include "runtime/gfx/present.h"
+ #include "runtime/gfx/shader_compile.h"
+ #include "runtime/log.h"
+ 
+@@ -2569,22 +2570,31 @@ void r_color0(inout vec4 c) {
+     SDL_GPUTexture* sc = nullptr;
+     Uint32 sw = 0, sh = 0;
+     if (!window_) return;  // no swap chain
+-    if (mailbox_emulated_) {
++    if (mailbox_emulated_ && !PacedToDisplay()) {
+       // One frame per refresh, on a grid of refresh periods: a frame
+       // before the next grid point stays in the front buffer unshown, so
+       // the vsync queue never fills and acquiring does not wait. If it
+       // does wait (the grid drifted ahead of the display), the grid
+-      // restarts from the moment a drawable came free.
++      // restarts from the moment a drawable came free. (Presents paced
++      // on the display's own grid come at most one per refresh, each
++      // meant to be shown: they go straight to the swap chain.)
+       const uint64_t now = SDL_GetTicksNS();
+-      if (next_show_ns_ && now < next_show_ns_) return;
++      if (next_show_ns_ && now < next_show_ns_) {
++        CountUnshownFrame();
++        return;
++      }
+       next_show_ns_ = next_show_ns_ && now < next_show_ns_ + refresh_ns_
+                           ? next_show_ns_ + refresh_ns_
+                           : now + refresh_ns_;
+       const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &sc, &sw, &sh);
+       const uint64_t after = SDL_GetTicksNS();
+       if (after - now > refresh_ns_ / 4) next_show_ns_ = after + refresh_ns_;
+-      if (!ok || !sc) return;
++      if (!ok || !sc) {
++        CountUnshownFrame();
++        return;
++      }
+     } else if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &sc, &sw, &sh) || !sc) {
++      CountUnshownFrame();
+       return;
+     }
+     const Rect r = FitRect(bb_w_, bb_h_, int(sw), int(sh));
+@@ -2610,7 +2620,7 @@ void r_color0(inout vec4 c) {
        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &t, 1, nullptr));
        b.load_op = SDL_GPU_LOADOP_LOAD;
      }
@@ -6340,14 +6853,15 @@ index 0000000..b411779
 +
 +}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
-index 7506145..fcd405e 100644
+index 7506145..8e19fb0 100644
 --- a/src/runtime/gfx/present.cpp
 +++ b/src/runtime/gfx/present.cpp
-@@ -3,16 +3,101 @@
+@@ -3,16 +3,170 @@
  #include "runtime/gfx/present.h"
  
  #include <algorithm>
 +#include <atomic>
++#include <map>
  #include <cstdio>
  #include <cstdlib>
  #include <cstring>
@@ -6360,11 +6874,35 @@ index 7506145..fcd405e 100644
 +#endif
 +
  #include "runtime/env.h"
++#include "runtime/gfx/display_clock.h"
++#include "runtime/gfx/vsync_grid.h"
  #include "runtime/log.h"
++#include "runtime/settings.h"
  
  namespace recomp::gfx {
  
 +namespace {
++
++const DeclareSettings kSettings{
++    {"MAX_FPS", "display", "a frame rate; 0: no cap",
++     "Caps how many frames per second the game presents. Unset: the game's own cap."},
++    {"PACING", "display", "display | timer",
++     "Where the frame rhythm comes from. display (the default): the display's own refreshes, "
++     "where the host reports them (macOS), so every frame is shown for the same number of "
++     "refreshes; timer: a timer of its own, which drifts against the display (judder)."},
++    {"GFX", "display", "gpu | d3d9",
++     "The graphics backend: gpu (SDL_GPU: Metal on macOS, Vulkan elsewhere; the default) or "
++     "d3d9 (dxvk-native, Linux builds that have it)."},
++    {"SHOT_EVERY", "debug", "a number of frames",
++     "Saves every Nth presented frame as SHOT_DIR/frame_NNNNN.bmp."},
++    {"SHOT_FROM", "debug", "a frame number", "With SHOT_EVERY: the first frame saved."},
++    {"SHOT_DIR", "debug", "a directory",
++     "Where SHOT_EVERY frames and scripted-input shots go (default: the current directory)."},
++    {"HITCH", "debug", "milliseconds", "Reports frames that took longer than this."},
++    {"FPS_REPORT", "debug", "seconds",
++     "Every so many seconds, reports the frame rate, the spread of frame intervals and the "
++     "display cadence (how many refreshes each shown frame lasted)."},
++};
 +
 +std::atomic<double> g_frame_limit{0};
 +
@@ -6380,25 +6918,63 @@ index 7506145..fcd405e 100644
 +  return env >= 0 ? env : g_frame_limit.load();
 +}
 +
++// <ID>_PACING=timer|display: where the frame grid comes from (default
++// display, where the host gives vsync times).
++bool DisplayPacing() {
++  static const bool on = [] {
++    const char* e = Env("PACING");
++    if (!e || !*e || !std::strcmp(e, "display")) return true;
++    if (!std::strcmp(e, "timer")) return false;
++    FatalF("PACING=%s: expected display or timer", e);
++  }();
++  return on;
++}
++
++bool g_paced_to_display = false;  // the last PaceFrame was on the display's grid
++
 +// Sleeps until the next frame start on a grid of exact periods, so
 +// wake-up latency does not add up; a frame more than a period late moves
-+// the grid instead of being followed by a burst. SDL_DelayPrecise
-+// sleeps in 1 ms steps and spins through the last one: a busy core for
-+// several percent of every frame. On macOS a deadline sleep
++// the grid instead of being followed by a burst.
++//
++// The grid is the display's when the host gives its vsync times
++// (display_clock.h) and the frame rate is the refresh rate or a whole
++// fraction of it (within 1%; a cap above the refresh rate paces at the
++// refresh rate): a frame lasts n refreshes and is presented half a
++// refresh before a vsync, so every frame is shown at the vsync after its
++// present for exactly n refreshes. A grid of its own would drift against
++// the display's: whenever a present came close to a vsync, timing noise
++// put frames on either side of it, shown for n - 1 and n + 1 refreshes
++// (judder). Otherwise the grid is a timer's.
++//
++// SDL_DelayPrecise sleeps in 1 ms steps and spins through the last one: a
++// busy core for several percent of every frame. On macOS a deadline sleep
 +// (mach_wait_until: no timer leeway, which grows with a nanosleep's
 +// length) wakes close enough to need only a short wait after it.
 +void PaceFrame() {
 +  static Uint64 next = 0, period = 0;
++  g_paced_to_display = false;
 +  const double fps = FrameLimit();
 +  if (!(fps > 0)) {
 +    next = 0;
 +    return;
 +  }
-+  const Uint64 p = Uint64(1e9 / fps + 0.5);
++  Uint64 p = Uint64(1e9 / fps + 0.5);
++  VsyncGrid g;
++  Uint64 refresh = 0;
++  if (DisplayPacing() && CurrentVsyncGrid(&g)) {
++    if (const uint64_t f = FrameOnRefreshes(p, g.period_ns)) {
++      refresh = g.period_ns;
++      p = f;
++    }
++  }
++  auto snap = [&](Uint64 t) -> Uint64 {
++    return refresh ? PresentPointNear(t, g.vsync_ns, refresh) : t;
++  };
++  g_paced_to_display = refresh != 0;
 +  Uint64 now = SDL_GetTicksNS();
 +  if (!next || p != period || now > next + p) {
 +    period = p;
-+    next = now + p;
++    next = snap(now + p);
 +    return;
 +  }
 +#ifdef __APPLE__
@@ -6417,8 +6993,10 @@ index 7506145..fcd405e 100644
 +#else
 +  if (now < next) SDL_DelayPrecise(next - now);
 +#endif
-+  next += p;
++  next = snap(next + p);
 +}
++
++std::atomic<int> g_unshown{0};  // presents the device did not show (CountUnshownFrame)
 +
 +std::mutex g_shot_mu;
 +std::string g_shot_path;  // pending RequestShot, empty if none
@@ -6437,6 +7015,10 @@ index 7506145..fcd405e 100644
 +
 +void SetFrameLimit(double fps) { g_frame_limit = fps; }
 +
++bool PacedToDisplay() { return g_paced_to_display; }
++
++void CountUnshownFrame() { g_unshown.fetch_add(1, std::memory_order_relaxed); }
++
 +void RequestShot(const std::string& path) {
 +  std::lock_guard<std::mutex> l(g_shot_mu);
 +  g_shot_path = path;
@@ -6445,7 +7027,7 @@ index 7506145..fcd405e 100644
  // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
  // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
  // directory).
-@@ -28,18 +113,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -28,18 +182,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
    static int frame = 0;
    frame++;
    if (every > 0 && frame >= from && frame % every == 0) {
@@ -6461,22 +7043,78 @@ index 7506145..fcd405e 100644
 -      SDL_DestroySurface(surf);
 -    }
 +    SaveFrame(dev, w, h, path);
-+  }
+   }
 +  std::string requested;
 +  {
 +    std::lock_guard<std::mutex> l(g_shot_mu);
 +    requested.swap(g_shot_path);
-   }
++  }
 +  if (!requested.empty()) SaveFrame(dev, w, h, requested.c_str());
 +  PaceFrame();
    dev.Present();
    // <ID>_HITCH=ms: report frames that took longer than that.
    static const double hitch_ms = [] {
+@@ -56,8 +210,11 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+             (now - start) / 1e9);
+     last = now;
+   }
+-  // <ID>_FPS_REPORT=s: every s seconds, the frame rate and the spread of
+-  // frame intervals.
++  // <ID>_FPS_REPORT=s: every s seconds, the frame rate, the spread of
++  // frame intervals and, where the display's vsync times are known, the
++  // cadence: how many refreshes each shown frame lasted, counted from the
++  // vsync after each present (n:count; one value is smooth), and how many
++  // presents the device did not show.
+   static const double report_s = [] {
+     const char* e = Env("FPS_REPORT");
+     return e ? std::atof(e) : 0.0;
+@@ -70,12 +227,31 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+     if (last) dts.push_back((now - last) / 1e6);
+     if (!first) first = now;
+     last = now;
++    static std::map<int64_t, int> cadence;
++    static int64_t last_vsync = INT64_MIN;
++    static int unshown_seen = 0;
++    const int unshown = g_unshown.load(std::memory_order_relaxed);
++    VsyncGrid g;
++    if (unshown != unshown_seen) {
++      unshown_seen = unshown;  // this frame was not shown: the previous one stays up
++    } else if (CurrentVsyncGrid(&g)) {
++      const int64_t vs = VsyncAfter(now, g.vsync_ns, g.index, g.period_ns);
++      if (last_vsync != INT64_MIN) cadence[vs - last_vsync]++;
++      last_vsync = vs;
++    }
+     if ((now - first) / 1e9 >= report_s && !dts.empty()) {
+       std::sort(dts.begin(), dts.end());
+       auto q = [&](double p) { return dts[size_t(p * double(dts.size() - 1) + 0.5)]; };
+-      WarnF("fps: %.2f at t=%.1f s (interval ms: min %.3f p1 %.3f median %.3f p99 %.3f max %.3f)\n",
++      std::string cad;
++      for (auto [n, c] : cadence) cad += " " + std::to_string(n) + ":" + std::to_string(c);
++      static int unshown_reported = 0;
++      WarnF("fps: %.2f at t=%.1f s (interval ms: min %.3f p1 %.3f median %.3f p99 %.3f max %.3f)"
++            " cadence%s unshown %d%s\n",
+             dts.size() / ((now - first) / 1e9), (now - t0) / 1e9, dts.front(), q(0.01),
+-            q(0.5), q(0.99), dts.back());
++            q(0.5), q(0.99), dts.back(), cad.empty() ? " -" : cad.c_str(),
++            unshown_seen - unshown_reported, g_paced_to_display ? " (display-paced)" : "");
++      unshown_reported = unshown_seen;
++      cadence.clear();
+       dts.clear();
+       first = now;
+     }
+@@ -116,6 +292,7 @@ uint64_t ChosenWindowFlags() {
+ std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w) {
+   std::unique_ptr<Device> d = CreateDevice(ChosenBackend(), w);
+   if (!d) FatalF("cannot create the graphics device");
++  if (w) TrackDisplayOf(w);
+   return d;
+ }
+ 
 diff --git a/src/runtime/gfx/present.h b/src/runtime/gfx/present.h
-index 21b7d41..a73650b 100644
+index 21b7d41..3f123da 100644
 --- a/src/runtime/gfx/present.h
 +++ b/src/runtime/gfx/present.h
-@@ -10,18 +10,34 @@
+@@ -10,18 +10,41 @@
  
  #include <cstdint>
  #include <memory>
@@ -6492,6 +7130,13 @@ index 21b7d41..a73650b 100644
 +// without vsync never block, so without a cap a game whose loop is not
 +// paced renders as fast as the host allows.
 +void SetFrameLimit(double fps);
++// Whether the last present was paced on the display's vsync grid
++// (<ID>_PACING, present.cpp): every such present is meant to be shown,
++// so a device that otherwise limits itself to one shown frame per
++// refresh shows each.
++bool PacedToDisplay();
++// For devices: a present was not shown (the <ID>_FPS_REPORT cadence).
++void CountUnshownFrame();
 +// Dev aid for scripted test input: saves the next presented frame as
 +// `path` (BMP). Thread-safe; a later request before that frame replaces it.
 +void RequestShot(const std::string& path);
@@ -6511,6 +7156,56 @@ index 21b7d41..a73650b 100644
  // Creates the device for `w` on ChosenBackend(); fatal if that fails.
  std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w);
  
+diff --git a/src/runtime/gfx/vsync_grid.h b/src/runtime/gfx/vsync_grid.h
+new file mode 100644
+index 0000000..b5ca2d5
+--- /dev/null
++++ b/src/runtime/gfx/vsync_grid.h
+@@ -0,0 +1,44 @@
++#pragma once
++// Arithmetic of pacing frames on a display's refresh grid (present.cpp,
++// ARCHITECTURE.md "Frame pacing"). Times in ns on one clock; a grid is
++// every vsync_ns + k * refresh_ns.
++
++#include <cmath>
++#include <cstdint>
++
++namespace recomp::gfx {
++
++// The frame length for a frame cap of `frame_ns` on a display refreshing
++// every `refresh_ns`: a whole number of refreshes, the one nearest
++// frame_ns when that is within 1% of it (displays run a little off their
++// nominal rate: 59.94 Hz), or one refresh when the cap is above the
++// refresh rate. 0 when they do not fit (60 fps on 75 Hz, 25 fps on
++// 120 Hz): the caller then paces on a timer, as rounding to whole
++// refreshes would change the rate asked for.
++inline uint64_t FrameOnRefreshes(uint64_t frame_ns, uint64_t refresh_ns) {
++  if (!frame_ns || !refresh_ns) return 0;
++  const double r = double(frame_ns) / double(refresh_ns);
++  if (r <= 1) return refresh_ns;
++  const double n = std::round(r);
++  if (std::fabs(r - n) > 0.01 * n) return 0;
++  return uint64_t(n) * refresh_ns;
++}
++
++// The present point nearest `t`: half a refresh before a vsync, so the
++// frame is shown at that vsync whichever way timing noise of up to half
++// a refresh moves it.
++inline uint64_t PresentPointNear(uint64_t t, uint64_t vsync_ns, uint64_t refresh_ns) {
++  const int64_t base = int64_t(vsync_ns) - int64_t(refresh_ns / 2);
++  const int64_t k = std::llround(double(int64_t(t) - base) / double(refresh_ns));
++  return uint64_t(base + k * int64_t(refresh_ns));
++}
++
++// The number of the first vsync after `t`, on a grid whose vsync number
++// `index` is at `vsync_ns`.
++inline int64_t VsyncAfter(uint64_t t, uint64_t vsync_ns, int64_t index, uint64_t refresh_ns) {
++  const int64_t since = int64_t(t) - int64_t(vsync_ns);
++  const int64_t p = int64_t(refresh_ns);
++  return index + (since >= 0 ? since / p + 1 : -((-since) / p));
++}
++
++}  // namespace recomp::gfx
 diff --git a/src/runtime/log.cpp b/src/runtime/log.cpp
 index ebc39d2..d8db790 100644
 --- a/src/runtime/log.cpp
@@ -6677,12 +7372,282 @@ index 101eff8..f48276f 100644
  };
  FaultContext ReadFaultContext(const void* uc);
  
+diff --git a/src/runtime/settings.cpp b/src/runtime/settings.cpp
+new file mode 100644
+index 0000000..e575926
+--- /dev/null
++++ b/src/runtime/settings.cpp
+@@ -0,0 +1,191 @@
++// runtime/settings.h. In the logging library, with runtime/env.cpp.
++
++#include "runtime/settings.h"
++
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <cctype>
++#include <cstdint>
++#include <fstream>
++#include <map>
++#include <sstream>
++
++#include "runtime/env.h"
++#include "runtime/log.h"
++
++namespace recomp {
++namespace {
++
++std::vector<SettingInfo>& Declared() {
++  static std::vector<SettingInfo> v;
++  return v;
++}
++
++std::string g_path;
++std::map<std::string, std::string> g_values;  // upper-case name -> value
++
++std::string Upper(std::string s) {
++  for (char& c : s) c = char(std::toupper(uint8_t(c)));
++  return s;
++}
++
++std::string Lower(std::string s) {
++  for (char& c : s) c = char(std::tolower(uint8_t(c)));
++  return s;
++}
++
++std::string Trim(const std::string& s) {
++  size_t a = 0, b = s.size();
++  while (a < b && std::isspace(uint8_t(s[a]))) a++;
++  while (b > a && std::isspace(uint8_t(s[b - 1]))) b--;
++  return s.substr(a, b - a);
++}
++
++bool IsDeclared(const std::string& upper) {
++  for (const SettingInfo& s : Declared())
++    if (upper == s.name) return true;
++  return false;
++}
++
++// Sections in this order, then any other in the order first declared.
++int SectionRank(const std::string& s) {
++  static const char* order[] = {"game", "display", "audio", "input", "performance", "debug", "test"};
++  for (int i = 0; i < int(std::size(order)); i++)
++    if (s == order[i]) return i;
++  return int(std::size(order));
++}
++
++// Declared settings grouped by section, sections in SectionRank order
++// (ties: first declared first), declaration order within each.
++std::vector<SettingInfo> BySection() {
++  std::vector<std::string> sections;
++  for (const SettingInfo& s : Declared())
++    if (std::find(sections.begin(), sections.end(), s.section) == sections.end())
++      sections.push_back(s.section);
++  std::stable_sort(sections.begin(), sections.end(), [](const std::string& a, const std::string& b) {
++    return SectionRank(a) < SectionRank(b);
++  });
++  std::vector<SettingInfo> out;
++  for (const std::string& sec : sections)
++    for (const SettingInfo& s : Declared())
++      if (sec == s.section) out.push_back(s);
++  return out;
++}
++
++// `text` as comment lines of at most ~76 columns.
++void Comment(std::ostringstream& o, const std::string& text) {
++  std::istringstream words(text);
++  std::string w, line;
++  while (words >> w) {
++    if (!line.empty() && line.size() + 1 + w.size() > 74) {
++      o << "; " << line << "\n";
++      line.clear();
++    }
++    line += (line.empty() ? "" : " ") + w;
++  }
++  if (!line.empty()) o << "; " << line << "\n";
++}
++
++}  // namespace
++
++DeclareSettings::DeclareSettings(std::initializer_list<SettingInfo> settings) {
++  for (const SettingInfo& s : settings)
++    if (!IsDeclared(s.name)) Declared().push_back(s);
++}
++
++const std::vector<SettingInfo>& DeclaredSettings() { return Declared(); }
++
++bool LoadSettingsFile(const std::string& path) {
++  g_path.clear();
++  g_values.clear();
++  std::ifstream f(path);
++  if (!f) {
++    struct stat st;
++    if (stat(path.c_str(), &st) != 0) return true;  // no file
++    WarnF("settings: cannot read %s\n", path.c_str());
++    return false;
++  }
++  g_path = path;
++  std::string line;
++  for (int n = 1; std::getline(f, line); n++) {
++    const std::string t = Trim(line);
++    if (t.empty() || t[0] == ';' || t[0] == '#') continue;
++    if (t[0] == '[') {
++      if (t.back() != ']') WarnF("settings: %s:%d: expected [section]\n", path.c_str(), n);
++      continue;
++    }
++    const size_t eq = t.find('=');
++    if (eq == std::string::npos) {
++      WarnF("settings: %s:%d: expected key = value, ignored\n", path.c_str(), n);
++      continue;
++    }
++    const std::string key = Upper(Trim(t.substr(0, eq)));
++    std::string value = Trim(t.substr(eq + 1));
++    if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
++      value = value.substr(1, value.size() - 2);
++    if (!IsDeclared(key)) {
++      WarnF("settings: %s:%d: unknown setting '%s', ignored\n", path.c_str(), n,
++            Trim(t.substr(0, eq)).c_str());
++      continue;
++    }
++    g_values[key] = value;
++  }
++  return true;
++}
++
++const std::string& SettingsFilePath() { return g_path; }
++
++const char* SettingFromFile(const char* name) {
++  auto it = g_values.find(name);
++  return it == g_values.end() ? nullptr : it->second.c_str();
++}
++
++const char* SettingSource(const char* name) {
++  if (EnvVariable(name)) return "environment";
++  if (SettingFromFile(name)) return "file";
++  return nullptr;
++}
++
++std::string SettingsTemplate(const std::string& header) {
++  std::ostringstream o;
++  std::istringstream h(header);
++  std::string line;
++  while (std::getline(h, line)) o << (line.empty() ? ";" : "; " + line) << "\n";
++  std::string section;
++  for (const SettingInfo& s : BySection()) {
++    if (section != s.section) {
++      section = s.section;
++      o << "\n[" << section << "]\n";
++    }
++    o << "\n";
++    Comment(o, s.help);
++    Comment(o, std::string("Values: ") + s.values);
++    o << ";" << Lower(s.name) << " =\n";
++  }
++  return o.str();
++}
++
++bool WriteSettingsTemplateIfMissing(const std::string& path, const std::string& header) {
++  struct stat st;
++  if (stat(path.c_str(), &st) == 0) return false;
++  std::ofstream f(path);
++  if (!f) {
++    WarnF("settings: cannot write %s\n", path.c_str());
++    return false;
++  }
++  f << SettingsTemplate(header);
++  return bool(f);
++}
++
++void PrintSettings(FILE* out) {
++  std::fprintf(out, "settings file: %s\n", g_path.empty() ? "(none)" : g_path.c_str());
++  for (const SettingInfo& s : BySection()) {
++    const char* src = SettingSource(s.name);
++    const char* v = Env(s.name);
++    std::fprintf(out, "%-20s %-12s %-12s %s\n", s.name, s.section, src ? src : "default",
++                 v ? v : "");
++  }
++}
++
++}  // namespace recomp
+diff --git a/src/runtime/settings.h b/src/runtime/settings.h
+new file mode 100644
+index 0000000..12f38c0
+--- /dev/null
++++ b/src/runtime/settings.h
+@@ -0,0 +1,67 @@
++#pragma once
++// Settings: the switches every layer reads with Env() (runtime/env.h),
++// declared where they are read, with a settings file (INI) under the
++// environment. Env("NAME") is the environment variable <ID>_NAME when it
++// is set (even empty), else the file's value for NAME, else null (the
++// built-in default). This header declares settings, loads the file, and
++// lists them; reading stays Env().
++//
++// The file:
++//   ; or # starts a comment line
++//   [display]               sections group keys for the reader; a key's
++//                           section does not change what it means
++//   max_fps = 30            key: a setting's name, any case; the value is
++//                           the rest of the line, trimmed, quotes around
++//                           it removed
++// Lines that are none of these, and keys no layer declares, are reported
++// (warnings) and ignored; a later line for a key replaces an earlier one.
++
++#include <cstdio>
++#include <initializer_list>
++#include <string>
++#include <vector>
++
++namespace recomp {
++
++struct SettingInfo {
++  const char* name;     // as Env() reads it, upper case ("MAX_FPS")
++  const char* section;  // the template's group ("display", "debug", ...)
++  const char* values;   // what it takes ("0 | 1", "WxH", "a directory")
++  const char* help;     // what it does; may hold several sentences
++};
++
++// Declares settings; one static object per source file that reads them
++// (it only records them: values are read later, never at static-init
++// time). A name declared twice keeps its first declaration.
++class DeclareSettings {
++ public:
++  DeclareSettings(std::initializer_list<SettingInfo> settings);
++};
++
++// Every declared setting, in declaration order.
++const std::vector<SettingInfo>& DeclaredSettings();
++
++// Loads the settings file at `path`; one that does not exist is no
++// error. False if it exists but cannot be read. Main thread, before
++// anything reads a setting. Replaces what an earlier call loaded.
++bool LoadSettingsFile(const std::string& path);
++// The loaded file ("" if none) and the value it gives `name` (null if
++// none).
++const std::string& SettingsFilePath();
++const char* SettingFromFile(const char* name);
++// Where Env(name)'s value comes from: "environment", "file" or null
++// (unset).
++const char* SettingSource(const char* name);
++
++// A settings file with every declared setting commented out, grouped by
++// section (game and display first, debug and test last), each with its
++// values and help; `header` (lines without comment markers) on top.
++std::string SettingsTemplate(const std::string& header);
++// Writes SettingsTemplate(header) to `path` when nothing is there; true
++// if it wrote it.
++bool WriteSettingsTemplateIfMissing(const std::string& path, const std::string& header);
++// Every declared setting with its value and where that comes from, one
++// per line: name, section, source (environment, file or default), value.
++void PrintSettings(FILE* out);
++
++}  // namespace recomp
 diff --git a/src/x86/crash_report.cpp b/src/x86/crash_report.cpp
 new file mode 100644
-index 0000000..6d874c7
+index 0000000..583524c
 --- /dev/null
 +++ b/src/x86/crash_report.cpp
-@@ -0,0 +1,711 @@
+@@ -0,0 +1,721 @@
 +// Crash report contents (x86/crash_report.h): the HLE call rings, the
 +// fault snapshots, address naming, and the text of the report itself. It
 +// runs in a dying process, possibly inside a signal handler on a damaged
@@ -6717,6 +7682,16 @@ index 0000000..6d874c7
 +#include "x86/hle.h"
 +#include "x86/runtime.h"
 +#include "x86/watchdog.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"CRASH_TEST", "debug", "dll!name[:n]",
++     "Makes that import return a bad pointer on its nth call (default 1), to test crash "
++     "reports."},
++};
++}  // namespace
 +
 +namespace recomp::crash {
 +
@@ -7771,18 +8746,28 @@ index 1ffda28..b3ed706 100644
    const CodeRange* r = CodeAt(va);
    return r && r->table[va - r->lo];
 diff --git a/src/x86/hle.cpp b/src/x86/hle.cpp
-index 26eaf92..709e992 100644
+index 26eaf92..b8ee709 100644
 --- a/src/x86/hle.cpp
 +++ b/src/x86/hle.cpp
-@@ -11,6 +11,7 @@
+@@ -11,7 +11,17 @@
  #include <vector>
  
  #include "runtime/log.h"
 +#include "x86/crash_report.h"
  #include "x86/watchdog.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"TRACE", "debug", "0 | 1", "Logs every call the game makes to the system (slow)."},
++    {"TRACE_FILTER", "debug", "text", "With TRACE: only calls whose dll!name contains this."},
++};
++}  // namespace
  
  namespace recomp::hle {
-@@ -126,6 +127,17 @@ bool HasHandler(const std::string& lib, const std::string& name) {
+ 
+@@ -126,6 +136,17 @@ bool HasHandler(const std::string& lib, const std::string& name) {
    return Registry().count({lib, name}) != 0;
  }
  
@@ -7800,7 +8785,7 @@ index 26eaf92..709e992 100644
  void CallThunk(Ctx& c, gaddr thunk) {
    const bool x64 = g_proc->x64;
    const gaddr off = thunk - ThunkBase();
-@@ -176,6 +188,10 @@ void CallThunk(Ctx& c, gaddr thunk) {
+@@ -176,6 +197,10 @@ void CallThunk(Ctx& c, gaddr thunk) {
        t_wd_hle_ret = saved_ret;
      }
    };
@@ -7811,7 +8796,7 @@ index 26eaf92..709e992 100644
    uint64_t r;
    {
      Inside inside(s->name.c_str(), ret);
-@@ -184,7 +200,13 @@ void CallThunk(Ctx& c, gaddr thunk) {
+@@ -184,7 +209,13 @@ void CallThunk(Ctx& c, gaddr thunk) {
      if (s->serialised) sl = std::unique_lock<std::recursive_mutex>(serial_mu);
      r = d.fn(c);
    }
@@ -7825,7 +8810,7 @@ index 26eaf92..709e992 100644
    if (x64) {
      c.rax = r;
      c.rsp += 8;  // the caller pops its own arguments
-@@ -192,6 +214,14 @@ void CallThunk(Ctx& c, gaddr thunk) {
+@@ -192,6 +223,14 @@ void CallThunk(Ctx& c, gaddr thunk) {
      c.eax = uint32_t(r);
      c.esp += 4 + (d.nargs > 0 ? 4 * uint32_t(d.nargs) : 0);
    }
@@ -7981,10 +8966,31 @@ index 0000000..1a26633
 +
 +}  // namespace recomp::mmx
 diff --git a/src/x86/process.cpp b/src/x86/process.cpp
-index ca8677e..b11e63a 100644
+index ca8677e..acd1d40 100644
 --- a/src/x86/process.cpp
 +++ b/src/x86/process.cpp
-@@ -68,6 +68,13 @@ constexpr size_t kHostStack = 256u << 20;
+@@ -25,6 +25,20 @@
+ #include "x86/runtime.h"
+ #include "x86/sse.h"
+ #include "x86/watchdog.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"BACKGROUND", "test", "0 | 1",
++     "Automated runs: the window stays a window behind others, without the host cursor or "
++     "message boxes that wait for a click."},
++    {"X87_RUNS", "performance", "0 | 1",
++     "0: no fast paths for runs of x87 floating-point code (the exact model only)."},
++    {"X87_DOUBLE", "performance", "0 | 1",
++     "0: no host-double fast path for x87 code whose results it gives exactly."},
++};
++}  // namespace
+ 
+ namespace recomp {
+ 
+@@ -68,6 +82,13 @@ constexpr size_t kHostStack = 256u << 20;
  
  Thread* CurrentThread() { return t_current; }
  
@@ -7998,6 +9004,14 @@ index ca8677e..b11e63a 100644
  uint32_t GuestProcessorCount() {
    unsigned n = std::thread::hardware_concurrency();
    return std::clamp<unsigned>(n, 2, 8);  // capped: 2002 code may assume few
+@@ -391,6 +412,7 @@ Process& StartProcess(const GameConfig& game, const std::string& game_dir, bool
+   Process& p = *g_proc;
+   p.game = game;
+   SetEnvId(game.id);
++  if (const char* t = Env("TRACE")) g_trace = *t && *t != '0';
+   p.game_dir = game_dir;
+   const char* runs = Env("X87_RUNS");
+   x87::run::g_enabled = !(runs && runs[0] == '0');
 diff --git a/src/x86/runtime.h b/src/x86/runtime.h
 index 0524460..dee281d 100644
 --- a/src/x86/runtime.h
@@ -8046,6 +9060,26 @@ index 0524460..dee281d 100644
  // Per-user data directory: $XDG_DATA_HOME/<id>, else ~/.local/share/<id>
  // (~/Library/Application Support/<id> on macOS) (settings, saves, the guest's C: drive, crash and hang reports).
  std::string DataDir();
+diff --git a/src/x86/watchdog.cpp b/src/x86/watchdog.cpp
+index 96d730a..ca46d6a 100644
+--- a/src/x86/watchdog.cpp
++++ b/src/x86/watchdog.cpp
+@@ -19,6 +19,15 @@
+ #include <vector>
+ 
+ #include "x86/runtime.h"
++#include "runtime/settings.h"
++
++// Settings read here (runtime/settings.h).
++namespace {
++const recomp::DeclareSettings kSettings{
++    {"WATCHDOG_SECS", "debug", "seconds; 0: off",
++     "Reports a guest thread stuck in one place for this long (default 5)."},
++};
++}  // namespace
+ 
+ namespace recomp {
+ 
 diff --git a/src/x86/x87.cpp b/src/x86/x87.cpp
 index 360c805..6032d76 100644
 --- a/src/x86/x87.cpp
@@ -8220,10 +9254,31 @@ index facea14..10a82b6 100644
  [[gnu::always_inline]] inline uint64_t StoreF64D(double x) { return std::bit_cast<uint64_t>(x); }
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 6b469a2..5a949c0 100644
+index 6b469a2..a089312 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -145,6 +145,12 @@ if(RECOMP_HOST)
+@@ -50,6 +50,20 @@ target_compile_features(pacing_test PRIVATE cxx_std_20)
+ add_test(NAME pacing COMMAND pacing_test)
+ set_tests_properties(pacing PROPERTIES RUN_SERIAL TRUE)
+ 
++# settings_test: settings (runtime/settings.h) under the environment,
++# the settings file's syntax and its template; portable.
++add_executable(settings_test settings_test.cpp)
++target_link_libraries(settings_test PRIVATE recomp_log)
++add_test(NAME settings COMMAND settings_test)
++
++# vsync_grid_test: pacing frames on a display's refresh grid
++# (runtime/gfx/vsync_grid.h), with a simulated display; header only,
++# deterministic, portable.
++add_executable(vsync_grid_test vsync_grid_test.cpp)
++target_include_directories(vsync_grid_test PRIVATE ${PROJECT_SOURCE_DIR}/src)
++target_compile_features(vsync_grid_test PRIVATE cxx_std_20)
++add_test(NAME vsync_grid COMMAND vsync_grid_test)
++
+ # platform_fault_test: the platform layer's fault contexts and
+ # RedirectToCall on real faults, built as code that faults on guest memory
+ # is on hosts that need RedirectToCall; portable.
+@@ -145,6 +159,12 @@ if(RECOMP_HOST)
    set_tests_properties(gfx_program PROPERTIES SKIP_RETURN_CODE 77
                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
  
@@ -8236,7 +9291,7 @@ index 6b469a2..5a949c0 100644
  # gfx_ff_test: explicit fixed-function draws (DrawFf) against the
  # stateful ones on SDL_GPU; skipped without a Vulkan device.
    add_executable(gfx_ff_test gfx_ff_test.cpp)
-@@ -152,4 +158,21 @@ if(RECOMP_HOST)
+@@ -152,4 +172,21 @@ if(RECOMP_HOST)
    add_test(NAME gfx_ff COMMAND gfx_ff_test)
    set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
@@ -8655,6 +9710,252 @@ index 0000000..851bf03
 +  // (a fault in Body kills the test)
 +  std::printf("backtrace frames: %d\n", g_frames);
 +  return g_frames > 0 ? 0 : 1;
++}
+diff --git a/tests/settings_test.cpp b/tests/settings_test.cpp
+new file mode 100644
+index 0000000..1e1ab7c
+--- /dev/null
++++ b/tests/settings_test.cpp
+@@ -0,0 +1,122 @@
++// Settings (runtime/settings.h, runtime/env.h): Env() takes the
++// environment variable over the settings file over nothing; the file's
++// syntax (sections, comments, any-case keys, quotes, later lines winning)
++// and what it reports; the template lists every declared setting,
++// commented out, and loads back as no values.
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <string>
++#include <unistd.h>
++
++#include "runtime/env.h"
++#include "runtime/settings.h"
++
++namespace {
++
++int g_failures = 0;
++
++void Check(bool ok, const char* what) {
++  if (!ok) {
++    std::printf("FAIL: %s\n", what);
++    g_failures++;
++  }
++}
++
++bool Is(const char* v, const char* want) { return v && !std::strcmp(v, want); }
++
++const recomp::DeclareSettings kSettings{
++    {"ALPHA", "display", "a number", "First."},
++    {"BETA", "debug", "0 | 1", "Second, with a longer help text that the template wraps over more "
++                               "than one comment line, as it is longer than one line can hold."},
++    {"GAMMA", "game", "text", "Third."},
++    {"ALPHA", "test", "x", "A second declaration of a name is ignored."},
++};
++
++std::string Write(const std::string& text) {
++  char path[] = "/tmp/settings_test_XXXXXX";
++  int fd = mkstemp(path);
++  Check(fd >= 0, "temp file");
++  close(fd);
++  std::ofstream(path) << text;
++  return path;
++}
++
++}  // namespace
++
++int main() {
++  recomp::SetEnvId("settingstest");
++  unsetenv("SETTINGSTEST_ALPHA");
++  unsetenv("SETTINGSTEST_BETA");
++  unsetenv("SETTINGSTEST_GAMMA");
++
++  Check(recomp::DeclaredSettings().size() == 3, "a name declared twice is kept once");
++  Check(!std::strcmp(recomp::DeclaredSettings()[0].section, "display"), "the first declaration wins");
++
++  Check(recomp::LoadSettingsFile("/nonexistent/settings.ini"), "a missing file is no error");
++  Check(recomp::SettingsFilePath().empty(), "no file loaded");
++  Check(!recomp::Env("ALPHA") && !recomp::SettingSource("ALPHA"), "unset everywhere: null");
++
++  const std::string file = Write(
++      "; comment\n"
++      "# comment\n"
++      "\n"
++      "[display]\n"
++      "  Alpha =  30  \n"
++      "[debug]\n"
++      "beta = \"1\"\n"
++      "gamma = first\n"
++      "GAMMA = second\n"
++      "unknown_key = 1\n"
++      "not a setting\n");
++  Check(recomp::LoadSettingsFile(file), "loads");
++  Check(recomp::SettingsFilePath() == file, "file path");
++  Check(Is(recomp::Env("ALPHA"), "30"), "key in any case, value trimmed");
++  Check(Is(recomp::Env("BETA"), "1"), "quotes removed");
++  Check(Is(recomp::Env("GAMMA"), "second"), "a later line wins; sections do not matter");
++  Check(!recomp::SettingFromFile("UNKNOWN_KEY"), "undeclared keys are ignored");
++  Check(Is(recomp::SettingSource("ALPHA"), "file"), "source: file");
++
++  setenv("SETTINGSTEST_ALPHA", "45", 1);
++  Check(Is(recomp::Env("ALPHA"), "45"), "the environment wins over the file");
++  Check(Is(recomp::SettingSource("ALPHA"), "environment"), "source: environment");
++  setenv("SETTINGSTEST_ALPHA", "", 1);
++  Check(Is(recomp::Env("ALPHA"), ""), "an empty environment variable still wins");
++  unsetenv("SETTINGSTEST_ALPHA");
++  Check(Is(recomp::Env("ALPHA"), "30"), "back to the file");
++  Check(Is(recomp::EnvVariable("ALPHA"), nullptr) || !recomp::EnvVariable("ALPHA"),
++        "EnvVariable: the environment alone");
++
++  const std::string tpl = recomp::SettingsTemplate("Header line\n\nmore");
++  Check(tpl.rfind("; Header line\n;\n; more\n", 0) == 0, "template header");
++  Check(tpl.find(";alpha =\n") != std::string::npos && tpl.find(";beta =\n") != std::string::npos &&
++            tpl.find(";gamma =\n") != std::string::npos,
++        "template: every setting, commented out, lower case");
++  Check(tpl.find("[game]") < tpl.find("[display]") && tpl.find("[display]") < tpl.find("[debug]"),
++        "template: game, display, ..., debug");
++  Check(tpl.find("; Values: 0 | 1\n") != std::string::npos, "template: values");
++  for (size_t at = 0, end; at < tpl.size(); at = end + 1) {
++    end = tpl.find('\n', at);
++    if (end == std::string::npos) end = tpl.size();
++    if (end - at > 78) Check(false, "template lines fit 78 columns");
++  }
++
++  const std::string fresh = file + ".fresh";
++  Check(recomp::WriteSettingsTemplateIfMissing(fresh, "h"), "writes a missing file");
++  Check(!recomp::WriteSettingsTemplateIfMissing(fresh, "h"), "never overwrites");
++  Check(!recomp::WriteSettingsTemplateIfMissing(file, "h"), "never overwrites a user's file");
++  Check(recomp::LoadSettingsFile(fresh), "the template loads");
++  Check(!recomp::Env("ALPHA") && !recomp::Env("BETA") && !recomp::Env("GAMMA"),
++        "the template sets nothing");
++
++  std::remove(file.c_str());
++  std::remove(fresh.c_str());
++  if (g_failures) {
++    std::printf("%d failure(s)\n", g_failures);
++    return 1;
++  }
++  std::printf("ok\n");
++  return 0;
++}
+diff --git a/tests/vsync_grid_test.cpp b/tests/vsync_grid_test.cpp
+new file mode 100644
+index 0000000..2c1f751
+--- /dev/null
++++ b/tests/vsync_grid_test.cpp
+@@ -0,0 +1,112 @@
++// Pacing frames on a display's refresh grid (runtime/gfx/vsync_grid.h):
++// the frame length in whole refreshes, the present points, vsync numbers,
++// and, simulated, that frames paced this way are each shown for the same
++// number of refreshes despite timing noise and a re-anchored grid, where
++// a timer grid that drifts against the display is not. Deterministic.
++
++#include <cstdint>
++#include <cstdio>
++#include <map>
++#include <random>
++
++#include "runtime/gfx/vsync_grid.h"
++
++namespace {
++
++using namespace recomp::gfx;
++
++int g_failures = 0;
++
++void Check(bool ok, const char* what) {
++  if (!ok) {
++    std::printf("FAIL: %s\n", what);
++    g_failures++;
++  }
++}
++
++constexpr uint64_t kMs = 1'000'000;
++
++void FrameLength() {
++  const uint64_t f60 = 16'666'667, hz120 = 8'333'333, hz60 = 16'666'667;
++  Check(FrameOnRefreshes(f60, hz60) == hz60, "60 fps on 60 Hz: one refresh");
++  Check(FrameOnRefreshes(f60, hz120) == 2 * hz120, "60 fps on 120 Hz: two refreshes");
++  Check(FrameOnRefreshes(f60, 16'683'350) == 16'683'350, "60 fps on 59.94 Hz: one refresh");
++  Check(FrameOnRefreshes(33'333'333, hz120) == 4 * hz120, "30 fps on 120 Hz: four refreshes");
++  Check(FrameOnRefreshes(5 * kMs, hz60) == hz60, "a cap above the refresh rate: one refresh");
++  Check(FrameOnRefreshes(f60, 13'333'333) == 0, "60 fps on 75 Hz: no fit");
++  Check(FrameOnRefreshes(f60, 6'944'444) == 0, "60 fps on 144 Hz: no fit");
++  Check(FrameOnRefreshes(40 * kMs, hz120) == 0, "25 fps on 120 Hz: no fit (not 24)");
++  Check(FrameOnRefreshes(f60, 8'340'000) == 2 * 8'340'000, "60 fps on 119.9 Hz: two refreshes");
++  Check(FrameOnRefreshes(0, hz60) == 0 && FrameOnRefreshes(f60, 0) == 0, "zero: no fit");
++}
++
++void Points() {
++  const uint64_t v = 1'000 * kMs, r = 8'333'333;
++  for (int64_t dt : {-50 * int64_t(kMs), -int64_t(r), int64_t(-1), int64_t(0), int64_t(1),
++                     int64_t(r / 2), 37 * int64_t(kMs)}) {
++    const uint64_t t = uint64_t(int64_t(v) + dt);
++    const uint64_t p = PresentPointNear(t, v, r);
++    const int64_t off = int64_t(p) - int64_t(t);
++    Check(off <= int64_t(r / 2) + 1 && off >= -int64_t(r / 2) - 1, "present point within half a refresh");
++    const int64_t phase = ((int64_t(p) - int64_t(v)) % int64_t(r) + int64_t(r)) % int64_t(r);
++    Check(phase == int64_t(r - r / 2), "present point half a refresh before a vsync");
++    Check(VsyncAfter(p, v, 0, r) == VsyncAfter(p + r / 2 - 1, v, 0, r), "noise under half a refresh: same vsync");
++  }
++  Check(VsyncAfter(v, v, 10, r) == 11, "at a vsync: the next one");
++  Check(VsyncAfter(v - 1, v, 10, r) == 10, "just before a vsync: that one");
++  Check(VsyncAfter(v + r, v, 10, r) == 12, "one refresh on");
++  Check(VsyncAfter(v - r - 1, v, 10, r) == 9, "before the anchor");
++}
++
++// Presents of 60 fps frames on a 120 Hz display (refresh not exactly the
++// timer's half period, as on real displays) with wake-up noise of +-3 ms;
++// returns how many refreshes each shown frame lasted.
++std::map<int64_t, int> Simulate(bool on_display) {
++  const uint64_t refresh = 8'333'000;  // 120.005 Hz
++  const uint64_t cap = 16'666'667;
++  const uint64_t v0 = 5 * kMs;         // a vsync
++  std::mt19937 rng(7);
++  std::uniform_int_distribution<int64_t> noise(-3 * int64_t(kMs), 3 * int64_t(kMs));
++  std::uniform_int_distribution<int64_t> anchor(0, 500);
++  std::map<int64_t, int> cadence;
++  uint64_t next = 100 * kMs;
++  int64_t last = INT64_MIN;
++  for (int i = 0; i < 20000; i++) {
++    const uint64_t present = uint64_t(int64_t(next) + noise(rng));
++    // The display's grid as a display link reports it: some recent vsync.
++    const int64_t k = int64_t((next - v0) / refresh) - anchor(rng);
++    const uint64_t vk = v0 + uint64_t(k) * refresh;
++    const int64_t vs = VsyncAfter(present, vk, k, refresh);
++    if (last != INT64_MIN) cadence[vs - last]++;
++    last = vs;
++    if (on_display) {
++      const uint64_t f = FrameOnRefreshes(cap, refresh);
++      next = PresentPointNear(next + f, vk, refresh);
++    } else {
++      next += cap;
++    }
++  }
++  return cadence;
++}
++
++void Cadence() {
++  const auto display = Simulate(true);
++  Check(display.size() == 1 && display.begin()->first == 2, "display grid: every frame two refreshes");
++  const auto timer = Simulate(false);
++  Check(timer.size() > 1, "timer grid (the case being fixed): judders");
++  for (auto [n, c] : timer) std::printf("timer grid: %lld refreshes x%d\n", (long long)n, c);
++}
++
++}  // namespace
++
++int main() {
++  FrameLength();
++  Points();
++  Cadence();
++  if (g_failures) {
++    std::printf("%d failure(s)\n", g_failures);
++    return 1;
++  }
++  std::printf("ok\n");
++  return 0;
 +}
 diff --git a/tests/x86/CMakeLists.txt b/tests/x86/CMakeLists.txt
 index b670495..3850439 100644

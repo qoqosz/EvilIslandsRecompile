@@ -65,7 +65,7 @@ this game only supplies names and context (`src/main.cpp`).
 Addresses are named from: the module table (`game.exe+0x2EC320`, offsets
 from the image base, as in a disassembler of the original), the lifted
 function table (the nearest function entry at or below the address:
-`f_006EC30F+0x11`) and `analysis/swarc/*.functions.tsv` (Ghidra names,
+`f_006EC30F+0x11`) and `analysis/symbols/*/functions.tsv` (Ghidra names,
 `FUN_...` mostly) read from the source tree the build was made from. When
 that tree is gone the names are simply missing; the VAs remain.
 

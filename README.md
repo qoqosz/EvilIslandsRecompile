@@ -30,8 +30,10 @@ Addresses differ between releases, so other versions do not work yet.
   dialogue with voice, quick save/load and named saves; entering the village.
 - Any resolution the game accepts (4:3 and widescreen, up to your desktop
   size), sharp on Retina, desktop fullscreen (Cmd+F, Ctrl+Cmd+F or
-  Alt+Enter toggles it); `EVILISLANDS_RESOLUTION=1280x800` sets it from
-  the command line.
+  Alt+Enter toggles it); `resolution = 1280x800` in the settings file (or
+  `EVILISLANDS_RESOLUTION=1280x800`) sets it.
+- Frames timed to the display's refreshes (60 Hz and 120 Hz ProMotion), so
+  motion does not judder.
 - A system cursor drawn from the game's own cursor images, so the pointer
   follows the mouse at display rate; the window stays responsive while
   levels load.
@@ -89,11 +91,17 @@ supported. See [docs/status.md](docs/status.md) for the details.
 cd build/release && ./evilislands ../../original
 ```
 
-The app finds the game folder from its argument, `EVILISLANDS_GAME_DIR`, a
+The app finds the game folder from its argument, the `game_dir` setting, a
 remembered folder, a folder named `Evil Islands` or `original` next to the
 app, or asks for it. Saves and settings live in
 `~/Library/Application Support/evilislands/`. See
 [docs/app_bundle.md](docs/app_bundle.md).
+
+Settings (resolution, fullscreen, frame cap, debug switches) go in
+`~/Library/Application Support/evilislands/evilislands.ini`, written on the
+first start with every setting commented out and explained; an environment
+variable `EVILISLANDS_<NAME>` overrides the file. `evilislands --settings`
+shows what is in effect. See [docs/settings.md](docs/settings.md).
 
 ## Tests
 
@@ -137,7 +145,7 @@ Game runs use a temporary data directory, never your own.
 | `runtime/` | DirectMusic shim |
 | `analysis/` | Function catalogs and PE symbol tables |
 | `tools/` | Checks, game driver, save-format helpers, ABI data |
-| `docs/` | Status, app bundle, crash report format, save formats |
+| `docs/` | Status, settings, app bundle, crash report format, save formats |
 
 ## License and legal
 

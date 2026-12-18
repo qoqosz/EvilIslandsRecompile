@@ -13,6 +13,16 @@
 
 #include "ei_version.h"
 #include "game_dir.h"
+#include "runtime/env.h"
+#include "runtime/settings.h"
+
+// Settings read here (runtime/settings.h).
+namespace {
+const recomp::DeclareSettings kSettings{
+    {"ORIGINAL_VERSION", "test", "0 | 1",
+     "1: the main menu shows the game's own version text instead of this build's."},
+};
+}  // namespace
 
 namespace ei {
 namespace {
@@ -32,8 +42,8 @@ void MakeDirs(const std::string& path) {
 }  // namespace
 
 bool PatchMenuVersion(const std::string& game_dir, std::string* err) {
-  // EVILISLANDS_ORIGINAL_VERSION=1 (a check's baseline): the game's own text.
-  if (const char* o = std::getenv("EVILISLANDS_ORIGINAL_VERSION"); o && *o && *o != '0') {
+  // ORIGINAL_VERSION=1 (a check's baseline): the game's own text.
+  if (const char* o = recomp::Env("ORIGINAL_VERSION"); o && *o && *o != '0') {
     unlink((DataDir() + "/install/res/texts.res").c_str());
     return true;
   }

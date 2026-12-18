@@ -35,7 +35,8 @@ never copied into the bundle.
 
 ### Finding the game folder
 
-In order: the command-line argument; `EVILISLANDS_GAME_DIR`; the folder
+In order: the command-line argument; the `game_dir` setting
+(`EVILISLANDS_GAME_DIR` or `game_dir` in the settings file, docs/settings.md); the folder
 remembered in `<data dir>/game_dir.txt`; a folder named `Evil Islands` or
 `original` next to the `.app` (or the executable); the source tree's
 `original/` for a plain build; otherwise a native folder picker (the chosen
