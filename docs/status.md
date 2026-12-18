@@ -14,7 +14,7 @@
   PolyDraw, GetClassLongA, ModifyMenuA, ScrollWindowEx and dsound ordinal #2
   (DirectSoundEnumerateA, was a DirectSoundCreate with 3 args). SwARc test:
   hle_abi_win32.
-- Project version 0.0.1 (CMakeLists.txt), shown in the main menu instead of
+- Project version 0.1 (was 0.0.1) (CMakeLists.txt), shown in the main menu instead of
   "Wersja 1.06", `--version` and the log; self-contained `Evil Islands.app`
   (`--target app`), game folder picker/remembering. See docs/app_bundle.md;
   checks: tools/check_version.py, tools/check_app_bundle.py.

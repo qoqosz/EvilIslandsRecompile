@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a self-contained, ad-hoc signed "Evil Islands.app".
 
-  make_app_bundle.py --exe evilislands --out "Evil Islands.app" --version 0.0.1
+  make_app_bundle.py --exe evilislands --out "Evil Islands.app" --version 0.1
                      --min-macos 27.2 [--icon-source game.exe --extract-icon extract_icon.py]
 
 Every non-system dylib the executable loads (SwARc's librecomp_*, SDL3,

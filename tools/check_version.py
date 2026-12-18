@@ -3,8 +3,8 @@
 
 Runs the game twice with a temporary data dir: once with the game's own text
 (EVILISLANDS_ORIGINAL_VERSION=1), once normally. The version label at the
-bottom right of the menu must differ and be longer ("Wersja 0.0.1" vs
-"Wersja 1.06"); `--version` and the startup line must print the version in
+bottom right of the menu must differ, its right-aligned left edge moving
+the way the length changed ("Wersja 0.1" is shorter than "Wersja 1.06"); `--version` and the startup line must print the version in
 CMakeLists.txt, and the patched res/texts.res in the overlay must hold the
 text. EI_VERSION_SHOT=<path.png> keeps the screenshot.
 """
@@ -99,10 +99,14 @@ def main():
         b = label_pixels(patched)
         if len(a) < 100 or len(b) < 100:
             raise SystemExit("FAIL: no version label found (%d, %d pixels)" % (len(a), len(b)))
-        # right-aligned label: the longer text starts further left
+        # right-aligned label: a longer text starts further left, a shorter
+        # one further right
         la, lb = min(x for x, _ in a), min(x for x, _ in b)
-        if a == b or lb >= la:
-            raise SystemExit("FAIL: label unchanged or not longer (left edge %d vs %d)" % (la, lb))
+        d = len(ver) - len("1.06")
+        moved = lb < la if d > 0 else lb > la if d < 0 else True
+        if a == b or not moved:
+            raise SystemExit("FAIL: label unchanged or not %s (left edge %d vs %d)"
+                             % ("longer" if d > 0 else "shorter", la, lb))
         keep = os.environ.get("EI_VERSION_SHOT")
         if keep:
             subprocess.run(["sips", "-s", "format", "png", patched, "--out", keep],

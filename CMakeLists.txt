@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(EvilIslands VERSION 0.0.1 LANGUAGES C CXX)  # the one place the project version lives
+project(EvilIslands VERSION 0.1 LANGUAGES C CXX)  # the one place the project version lives
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

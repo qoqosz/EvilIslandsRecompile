@@ -5,7 +5,7 @@
 The project version is `project(EvilIslands VERSION ...)` in `CMakeLists.txt`
 (the one place). CMake turns it into `ei_version.h` (`EI_VERSION`, build dir
 only). It is shown by `evilislands --version`, in the startup log line
-(`starting Evil Islands 0.0.1 from ...`), in the app's `Info.plist`
+(`starting Evil Islands 0.1 from ...`), in the app's `Info.plist`
 (`CFBundleShortVersionString`, `CFBundleVersion`) and in the main menu.
 
 The menu's "Wersja 1.06" is a string in the game's `res/texts.res` (a 16-byte
