@@ -153,6 +153,8 @@ Game runs use a temporary data directory, never your own.
 ## License and legal
 
 The code and documentation here are MIT-licensed (see [LICENSE](LICENSE)).
+The app icon artwork (`resources/icon.jpeg`) was generated with Google
+Gemini; `resources/icon.png` is made from it by `tools/make_icon.py`.
 
 Evil Islands is © its respective rights holders; this is an independent,
 non-commercial compatibility project and distributes no original game files
