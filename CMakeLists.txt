@@ -58,10 +58,18 @@ target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink 
 
 # `cmake --build --preset app` (build/release) builds "Evil Islands.app" in the build
 # dir: self-contained (dylibs in Contents/Frameworks), ad-hoc signed, the
-# icon taken from the user's own game.exe (see docs/app_bundle.md).
+# icon resources/icon.png (made by tools/make_icon.py), else the one in the
+# user's own game.exe (see docs/app_bundle.md).
 if(APPLE)
-  set(EI_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/original/game.exe" CACHE FILEPATH
-      "game.exe the bundle's icon is extracted from (optional)")
+  set(EI_ICON "" CACHE FILEPATH
+      "Another icon for the bundle: a 1024x1024 PNG, or a game.exe to extract it from")
+  if(EI_ICON)
+    set(EI_ICON_SOURCE "${EI_ICON}")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png")
+    set(EI_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png")
+  else()
+    set(EI_ICON_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/original/game.exe")
+  endif()
   if(CMAKE_OSX_DEPLOYMENT_TARGET)
     set(EI_MIN_MACOS "${CMAKE_OSX_DEPLOYMENT_TARGET}")
   else()
@@ -78,5 +86,15 @@ if(APPLE)
             --extract-icon "${CMAKE_CURRENT_SOURCE_DIR}/cmake/extract_icon.py"
     DEPENDS evilislands
     COMMENT "Building Evil Islands.app"
+    VERBATIM)
+  # `cmake --build --preset dmg`: "Evil Islands <version>.dmg" (the app and
+  # an Applications link) in the build dir, for installing on your own Macs.
+  add_custom_target(dmg
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/make_dmg.py"
+            --app "${CMAKE_BINARY_DIR}/Evil Islands.app"
+            --out "${CMAKE_BINARY_DIR}/Evil Islands ${PROJECT_VERSION}.dmg"
+            --version "${PROJECT_VERSION}"
+    DEPENDS app
+    COMMENT "Building Evil Islands ${PROJECT_VERSION}.dmg"
     VERBATIM)
 endif()

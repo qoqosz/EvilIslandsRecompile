@@ -13,7 +13,7 @@ the first village.
 **You need your own copy of the game.** This repository contains no game
 files, no lifted code and no game assets; `original/` and `generated/` are
 gitignored. Builds made from it contain code lifted from your copy of the
-game, so do not redistribute binaries or the `.app`.
+game, so do not redistribute binaries, the `.app` or the `.dmg`.
 
 The supported release is the Polish retail `game.exe`:
 
@@ -40,7 +40,8 @@ Addresses differ between releases, so other versions do not work yet.
 - Music, sound effects and speech (WAV, IMA ADPCM, MP3) through FFmpeg.
 - Key remapping, text with proper descenders, the version label "Wersja 0.1"
   in the main menu.
-- A self-contained `Evil Islands.app`.
+- A self-contained `Evil Islands.app` with its own icon, and a `.dmg` to
+  install it from.
 - Crash reports that explain themselves: the last 256 Windows calls, the
   first fault with the game's registers and stack, named functions, a full
   host backtrace (`~/Library/Application Support/evilislands/crashes/`).
@@ -83,6 +84,7 @@ supported. See [docs/status.md](docs/status.md) for the details.
    cmake --preset release && cmake --build --preset release   # build/release
    cmake --preset debug   && cmake --build --preset debug     # build/debug
    cmake --build --preset app       # build/release/Evil Islands.app
+   cmake --build --preset dmg       # build/release/Evil Islands <version>.dmg
    ```
 
 ## Run
@@ -145,6 +147,7 @@ Game runs use a temporary data directory, never your own.
 | `runtime/` | DirectMusic shim |
 | `analysis/` | Function catalogs and PE symbol tables |
 | `tools/` | Checks, game driver, save-format helpers, ABI data |
+| `resources/` | App icon (`icon.png`) and its artwork |
 | `docs/` | Status, settings, app bundle, crash report format, save formats |
 
 ## License and legal

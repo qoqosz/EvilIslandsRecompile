@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Extract the largest icon of a Windows PE file into a macOS .icns.
+"""Make a macOS .icns from a PNG, or from the largest icon of a Windows PE file.
 
-  extract_icon.py <game.exe> <out.icns>
+  extract_icon.py <icon.png | game.exe> <out.icns>
 
-Reads RT_GROUP_ICON / RT_ICON resources, rebuilds an .ico, converts it with
-sips and packs an iconset with iconutil. Exit status 1 on any failure (the
-caller then builds the bundle without an icon).
+A PNG (resources/icon.png, 1024x1024) is scaled to every iconset size. A PE
+file's RT_GROUP_ICON / RT_ICON resources are rebuilt into an .ico that sips
+converts first. The iconset is packed with iconutil. Exit status 1 on any
+failure (the caller then builds the bundle without an icon).
 """
 import os
 import shutil
@@ -81,18 +82,21 @@ def build_ico(res):
 
 
 def main():
-    exe, out = sys.argv[1:3]
-    ico = build_ico(read_resources(open(exe, "rb").read()))
+    src, out = sys.argv[1:3]
     td = tempfile.mkdtemp(prefix="ei_icon_")
     try:
-        icop = os.path.join(td, "a.ico")
-        open(icop, "wb").write(ico)
+        if src.lower().endswith(".png"):
+            base = src
+        else:
+            icop = os.path.join(td, "a.ico")
+            open(icop, "wb").write(build_ico(read_resources(open(src, "rb").read())))
+            # sips reads the .ico's best image.
+            base = os.path.join(td, "base.png")
+            subprocess.run(["sips", "-s", "format", "png", icop, "--out", base], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         iconset = os.path.join(td, "a.iconset")
         os.mkdir(iconset)
-        # sips reads the .ico's best image; scale up to every iconset size.
-        base = os.path.join(td, "base.png")
-        subprocess.run(["sips", "-s", "format", "png", icop, "--out", base], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Every iconset size from the one base image.
         for n in (16, 32, 128, 256, 512):
             for scale in (1, 2):
                 px = n * scale

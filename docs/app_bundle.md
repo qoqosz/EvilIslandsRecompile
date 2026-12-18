@@ -28,10 +28,38 @@ tools/check_app_bundle.py "build/release/Evil Islands.app"   # also part of tool
 `cmake/make_app_bundle.py` copies the executable to `Contents/MacOS`, every
 non-system dylib it needs (SwARc's `librecomp_*`, SDL3, FFmpeg and their
 dependencies) to `Contents/Frameworks` with `@rpath` install names, writes
-`Info.plist`, extracts the icon from the game's own `game.exe`
-(`cmake/extract_icon.py`, to `Resources/evilislands.icns`; without it the
-bundle gets no icon and a warning) and ad-hoc signs the result. Game data is
+`Info.plist`, makes the icon (`cmake/extract_icon.py`, to
+`Resources/evilislands.icns`) and ad-hoc signs the result. Game data is
 never copied into the bundle.
+
+### Icon
+
+The icon is `resources/icon.png` (1024x1024, transparent, the tile on
+macOS's 824 px grid). It is made from the artwork `resources/icon.jpeg` (a
+tile with a shadow on white) by `tools/make_icon.py`, which finds the tile,
+scales it to the grid, cuts the rounded-square mask and adds the shadow:
+
+```sh
+.venv/bin/python tools/make_icon.py   # resources/icon.jpeg -> resources/icon.png
+```
+
+Without `resources/icon.png` the icon comes from the user's own `game.exe`;
+`-DEI_ICON=<png or exe>` picks another. With neither the bundle gets no icon
+and a warning.
+
+### Disk image
+
+```sh
+cmake --build --preset dmg   # build/release/Evil Islands <version>.dmg
+```
+
+`cmake/make_dmg.py` puts the app and a link to `/Applications` into a
+compressed image, verifies it, mounts it read-only and checks the app's
+signature there. Like the app, the image holds code lifted from your copy
+of the game: it is for installing on your own Macs, not for sharing. The
+app is ad-hoc signed, not notarized: copied to another Mac, it opens the
+first time with Control-click > Open (or System Settings > Privacy &
+Security > Open Anyway).
 
 ### Finding the game folder
 

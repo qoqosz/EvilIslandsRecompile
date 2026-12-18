@@ -330,6 +330,14 @@
   moved onto it. Tests: SwARc `settings` (precedence, syntax, template),
   `tools/check_settings.py` in run_checks (every read setting declared,
   no stray getenv, check scripts use real names). docs/settings.md.
+- App icon and disk image. `resources/icon.png` (1024x1024, transparent,
+  tile on macOS's 824 px grid) is made from the artwork
+  `resources/icon.jpeg` by `tools/make_icon.py` (finds the tile, scales
+  it, squircle mask inside the art's corners, soft shadow); the bundle
+  uses it before the icon in game.exe (`-DEI_ICON=` overrides).
+  `cmake --build --preset dmg` packs the app with an Applications link
+  (`cmake/make_dmg.py`), then verifies, mounts and checks the signature.
+  docs/app_bundle.md.
 
 ## Known issues
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to

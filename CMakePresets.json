@@ -25,7 +25,8 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
-    { "name": "app", "configurePreset": "release", "targets": ["app"] }
+    { "name": "app", "configurePreset": "release", "targets": ["app"] },
+    { "name": "dmg", "configurePreset": "release", "targets": ["dmg"] }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug" },
