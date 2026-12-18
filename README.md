@@ -10,6 +10,20 @@ reimplemented on top of SDL3, SDL_GPU (Metal), CoreText and FFmpeg.
 **Version 0.1** — early, but playable through the tutorial island and into
 the first village.
 
+## About the game
+
+**Evil Islands: Curse of the Lost Soul** (Russian *Проклятые земли*,
+Polish *Evil Islands: Klątwa Zagubionej Duszy*) is a 3D role-playing game
+with a strong stealth side, developed by **Nival Interactive** and released
+in 2000. It is the third game set in the world of Allods, after *Rage of
+Mages* and *Rage of Mages II: Necromancer*. You play Zak, who wakes in
+ruins on the island of Gipat with no memory, taken for the Chosen One of an
+old prophecy, and fights, sneaks and talks his way across three islands to
+find out who he is. There are no classes or character
+levels: experience is spent on skills and attributes, and weapons, armour
+and spell-holding wands are built in a crafting workshop from blueprints and
+materials found in the world.
+
 **You need your own copy of the game.** This repository contains no game
 files, no game code and no game assets; `original/` and `generated/` are
 gitignored.
@@ -159,14 +173,24 @@ Game runs use a temporary data directory, never your own.
 | `resources/` | App icon (`icon.png`) and its artwork |
 | `docs/` | Status, settings, app bundle, crash report format, save formats |
 
-## License and legal
+## Legal
+
+Evil Islands: Curse of the Lost Soul © 2000 Nival Interactive. It was
+published by 1C in Russia, by Fishtank Interactive in North America and by
+Lemon Interactive in Poland. Evil Islands, Allods, Nival and all related
+names, artwork, music and other assets belong to their respective owners.
+This is an independent, non-commercial compatibility project; it is not
+affiliated with or endorsed by Nival Interactive, 1C or any of the game's
+publishers. It distributes no game files, code or assets: you need your own
+copy of the game, and builds made from it are not to be shared (see the top
+of this page).
 
 The code and documentation here are MIT-licensed (see [LICENSE](LICENSE)).
 The app icon artwork (`resources/icon.jpeg`) was generated with Google
 Gemini; `resources/icon.png` is made from it by `tools/make_icon.py`.
 
-Evil Islands is © its respective rights holders; this is an independent,
-non-commercial compatibility project and distributes no original game files
-or assets. SwARc is MIT-licensed. `tools/data/win32_abi.tsv` is generated
-from mingw-w64's public import definitions. `tools/eisave` and the save
-notes are original work.
+Third-party code keeps its own licence. [SwARc](https://github.com/JTM-rootstorm/SwARc)
+is MIT-licensed. The `.app` bundles SDL3 (zlib) and FFmpeg (GPL-3.0-or-later
+as built by Homebrew), among other Homebrew libraries.
+`tools/data/win32_abi.tsv` is generated from mingw-w64's public import
+definitions. `tools/eisave` and the save notes are original work.
