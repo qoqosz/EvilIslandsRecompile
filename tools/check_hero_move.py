@@ -78,6 +78,7 @@ def main():
         frames = run_game(td, [
             "2.0 pointer 205 97", "2.2 click left 0.6",     # NOWA GRA
             "3.5 pointer 150 215", "3.7 click left 0.6",    # difficulty OK
+            "4.8 key Escape 0.1",     # skip the intro movie
             "9.5 pointer 199 238", "9.7 click left 0.8",    # close tutorial page
             f"{CLICK_AT:.1f} pointer 185 167", f"{CLICK_AT + 0.1:.1f} click left 0.3",
             f"{CLICK_AT + 1.0:.1f} pointer 215 167", f"{CLICK_AT + 1.1:.1f} click left 0.3",

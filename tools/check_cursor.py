@@ -36,7 +36,7 @@ def main():
         inp = os.path.join(td, "input.txt")
         with open(inp, "w") as f:
             f.write("3.0 pointer 250 30\n")
-        env = dict(os.environ, EVILISLANDS_BACKGROUND="1", EVILISLANDS_SHOT_EVERY="30",
+        env = dict(os.environ, EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_SHOT_EVERY="30",
                    EVILISLANDS_SHOT_FROM="1", EVILISLANDS_SHOT_DIR=td,
                    EVILISLANDS_TEST_INPUT=inp)
         try:
@@ -46,7 +46,7 @@ def main():
                            timeout=6, check=False)
         except subprocess.TimeoutExpired:
             pass
-        shots = sorted(f for f in os.listdir(td) if f.endswith(".bmp"))
+        shots = sorted(f for f in os.listdir(td) if f.startswith("frame_"))
         if not shots:
             raise SystemExit("FAIL: no screenshots captured")
         path = os.path.join(td, shots[-1])

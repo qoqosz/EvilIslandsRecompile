@@ -1,0 +1,14 @@
+# Lift overrides for game.exe. Kept apart from lifter.manifest, which is
+# read for 2dintmmx.dll too.
+# replace: native C++ in src/ defines f_<VA>; the lifted body stays as
+# f_<VA>_lifted.
+replace 00458270 PlayMovieList      # src/movies.cpp
+replace 006261A0 DrawSkillsPanel    # src/skill_reset.cpp
+replace 00626920 PressSkillsPanel   # src/skill_reset.cpp
+replace 004F16A0 FrustumBox         # src/fp/fp_frustum.cpp
+replace 004D9880 MatrixMultiply     # src/fp/fp_matrix.cpp
+replace 004D9AA0 QuatToMatrix       # src/fp/fp_matrix.cpp
+replace 004D9B80 MatrixStackPush    # src/fp/fp_matrix.cpp
+replace 0051CE60 DrawShadow         # src/shadow_cache.cpp
+replace 005E54A0 DrawCursor         # src/ei_cursor.cpp
+replace 006C92C0 TerrainShadowRay   # src/terrain_shadow.cpp

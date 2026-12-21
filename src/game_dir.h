@@ -21,4 +21,8 @@ std::string ResolveGameDir(const char* arg);
 // DataDir()/evilislands.log (the previous one kept as .old).
 void RedirectLogIfBundled();
 
+// Reports why the game cannot start: on stderr, and in a dialog unless
+// the run is automated (BACKGROUND).
+void ShowStartError(const std::string& msg);
+
 }  // namespace ei

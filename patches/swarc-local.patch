@@ -521,10 +521,46 @@ index 2b4ea5b..c47cc64 100644
  
  HLE_NAMED("oleaut32.dll", "#2", SysAllocString, 1) {
 diff --git a/platforms/win32/src/win32/binkw32.cpp b/platforms/win32/src/win32/binkw32.cpp
-index 907ecda..c032ef0 100644
+index 907ecda..ef5d4fb 100644
 --- a/platforms/win32/src/win32/binkw32.cpp
 +++ b/platforms/win32/src/win32/binkw32.cpp
-@@ -575,6 +575,31 @@ HLE_NAMED("binkw32.dll", "_BinkSetVolume@12", BinkSetVolume, 3) {
+@@ -77,6 +77,7 @@ struct Movie {
+   std::vector<uint8_t> bgra;  // the current frame, w*h*4
+   int w = 0, h = 0;
+   uint32_t frames = 0, frame_num = 1, decoded = 0;
++  uint32_t last_num = 0;  // LastFrameNum: the frame BinkDoFrame did last
+   double fps = 15;
+   bool started = false, paused = false;
+   Clock::time_point start, paused_at;
+@@ -249,7 +250,7 @@ Movie* Find(uint32_t b, const char* fn) {
+ 
+ void SyncGuest(const Movie& m) {
+   Wr32(m.guest + kFrameNum, m.frame_num);
+-  Wr32(m.guest + kLastFrameNum, m.frame_num > 1 ? m.frame_num - 1 : 0);
++  Wr32(m.guest + kLastFrameNum, m.last_num);
+ }
+ 
+ // BinkSetSoundSystem(open, param): `open` is the address of BinkOpenMiles
+@@ -450,13 +451,17 @@ HLE_NAMED("binkw32.dll", "_BinkWait@4", BinkWait, 1) {
+   return now < due ? 1 : 0;
+ }
+ 
+-// BinkDoFrame(HBINK): decodes the frame FrameNum.
++// BinkDoFrame(HBINK): decodes the frame FrameNum, which becomes
++// LastFrameNum: games play until that is Frames, so it must get there on
++// the last frame (FrameNum stays there), even one that does not decode.
+ HLE_NAMED("binkw32.dll", "_BinkDoFrame@4", BinkDoFrame, 1) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Movie* m = Find(Arg(c, 0), "BinkDoFrame");
+   if (!m) return 0;
+   while (m->decoded < m->frame_num)
+     if (!DecodeNextFrame(*m)) break;
++  m->last_num = m->frame_num;
++  SyncGuest(*m);
+   return 0;
+ }
+ 
+@@ -575,6 +580,46 @@ HLE_NAMED("binkw32.dll", "_BinkSetVolume@12", BinkSetVolume, 3) {
    return 0;
  }
  
@@ -532,10 +568,25 @@ index 907ecda..c032ef0 100644
 +// file's own rate is used here.
 +HLE_NAMED("binkw32.dll", "_BinkSetFrameRate@8", BinkSetFrameRate, 2) { return 0; }
 +
-+// BinkDDSurfaceType(surface): the pixel format of the game's surface.
-+// Evil Islands asks for the 16-bit mode it created with SetDisplayMode.
++// BinkDDSurfaceType(IDirectDrawSurface*): the BINKSURFACE* type (see
++// CopyFrame) of the surface's pixel format, asked of the surface itself.
 +HLE_NAMED("binkw32.dll", "_BinkDDSurfaceType@4", BinkDDSurfaceType, 1) {
-+  return 10;  // BINKSURFACE565
++  const uint32_t surface = Arg(c, 0);
++  const uint32_t pf = uint32_t(HeapAllocProcess(32, true));  // DDPIXELFORMAT
++  Wr32(pf, 32);
++  const uint32_t hr = uint32_t(CallGuest(c, Rd32(Rd32(surface) + 0x54), {surface, pf}));  // GetPixelFormat
++  const uint32_t flags = Rd32(pf + 4), bits = Rd32(pf + 12), r = Rd32(pf + 16),
++                 a = flags & 1 ? Rd32(pf + 28) : 0;  // DDPF_ALPHAPIXELS
++  HeapFreeProcess(pf);
++  if (hr == 0 && flags & 0x40) {  // DDPF_RGB
++    if (bits == 32 && r == 0xFF0000) return a ? 5 : 3;
++    if (bits == 32 && r == 0x0000FF) return a ? 6 : 4;
++    if (bits == 24) return r == 0xFF0000 ? 1 : 2;
++    if (bits == 16 && r == 0xF800) return 10;
++    if (bits == 16 && r == 0x7C00) return a ? 8 : 9;
++    if (bits == 16 && r == 0x0F00) return 7;
++  }
++  FatalF("binkw32: BinkDDSurfaceType: hr %08X, flags %X, %u bits, red %X not implemented", hr, flags, bits, r);
 +}
 +
 +// BinkSetVolume(HBINK, volume): the older 2-argument form, applied to
@@ -556,8 +607,16 @@ index 907ecda..c032ef0 100644
  // BinkGetRealtime(HBINK, BINKREALTIME*, frames): the frame position and
  // rate; the timing statistics are zero.
  HLE_NAMED("binkw32.dll", "_BinkGetRealtime@12", BinkGetRealtime, 3) {
+@@ -611,6 +656,7 @@ HLE_NAMED("binkw32.dll", "_BinkGoto@12", BinkGoto, 3) {
+   while (m->decoded < target)
+     if (!DecodeNextFrame(*m)) break;
+   m->frame_num = target;
++  m->last_num = target - 1;
+   m->start = Clock::now() - std::chrono::duration_cast<Clock::duration>(
+                                 std::chrono::duration<double>((target - 1) / m->fps));
+   SyncGuest(*m);
 diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
-index ba9ae15..c8a05d7 100644
+index ba9ae15..157a642 100644
 --- a/platforms/win32/src/win32/d3d7.cpp
 +++ b/platforms/win32/src/win32/d3d7.cpp
 @@ -10,15 +10,27 @@
@@ -618,7 +677,7 @@ index ba9ae15..c8a05d7 100644
  struct Device : com::Object {
    uint32_t d3d = 0;       // IDirect3D7 guest pointer
    Surface* target = nullptr;
-@@ -56,6 +91,10 @@ struct Device : com::Object {
+@@ -56,13 +91,17 @@ struct Device : com::Object {
    std::map<uint32_t, guest::D3DLIGHT7> lights;
    std::map<uint32_t, bool> light_on;
    float clip_planes[32][4] = {};
@@ -629,7 +688,34 @@ index ba9ae15..c8a05d7 100644
    // The render and texture stage states, transforms, lights, ... set so
    // far over Direct3D's defaults: what draws are made with (DrawFf) and
    // what the Get* methods return.
-@@ -171,6 +210,8 @@ namespace {
+   gfx::FfState ff = gfx::DefaultFfState();
+ };
+ 
+-guest::D3DDEVICEDESC7 DeviceDesc(bool tnl) {
++guest::D3DDEVICEDESC7 DeviceDesc(bool tnl, bool antialias) {
+   guest::D3DDEVICEDESC7 d{};
+   d.dwDevCaps = 0x1 | 0x10 | 0x40 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 |
+                 0x8000 | 0x20000 | 0x80000 | (tnl ? 0x10000 : 0);
+@@ -70,7 +109,8 @@ guest::D3DDEVICEDESC7 DeviceDesc(bool tnl) {
+   p.dwSize = sizeof p;
+   p.dwMiscCaps = 0x2 | 0x10 | 0x20 | 0x40;  // MASKZ, CULLNONE/CW/CCW
+   p.dwRasterCaps = 0x1 | 0x10 | 0x80 | 0x100 | 0x2000 | 0x4000 | 0x10000 |
+-                   0x20000 | 0x100000 | 0x200000;
++                   0x20000 | 0x100000 | 0x200000 |
++                   (antialias ? 0x400 | 0x800 : 0);  // ANTIALIASSORTDEPENDENT/INDEPENDENT
+   p.dwZCmpCaps = 0xFF;
+   p.dwSrcBlendCaps = 0x1FFF;
+   p.dwDestBlendCaps = 0x1FFF;
+@@ -150,7 +190,7 @@ void BindTarget(Device& d) {
+   Surface* t = d.target;
+   State& s = St();
+   // Back buffer / primary: gfx render target 0.
+-  s.target = t && t->kind == Surface::Kind::Texture ? t->tex : 0;
++  s.target = t && t->kind == Surface::Kind::Texture ? UseTexture(*t) : 0;
+   s.target_depth = t && t->zbuffer ? t->zbuffer->depth : 0;
+   Gfx()->SetRenderTarget(s.target, s.target_depth);
+ }
+@@ -171,6 +211,8 @@ namespace {
  
  using namespace ddraw;
  
@@ -638,7 +724,16 @@ index ba9ae15..c8a05d7 100644
  // ---- IDirect3D7 -------------------------------------------------------------------
  
  HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
-@@ -320,9 +361,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -211,7 +253,7 @@ HLE_NAMED("ddraw.dll", "IDirect3D7::EnumDevices", D3D7_EnumDevices, 3) {
+   for (const auto& d : devs) {
+     PutStr(buf, d.desc);
+     PutStr(buf + 96, d.name);
+-    guest::D3DDEVICEDESC7 dd = DeviceDesc(d.tnl);
++    guest::D3DDEVICEDESC7 dd = DeviceDesc(d.tnl, Gfx()->MaxMultisample() != 0);
+     std::memcpy(GPtr(desc), &dd, sizeof dd);
+     if (!CallGuest(c, cb, {buf, buf + 96, desc, ctx})) break;
+   }
+@@ -320,9 +362,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
      d3d = d->d3d;
      std::memcpy(textures, d->textures, sizeof textures);
    }
@@ -654,7 +749,16 @@ index ba9ae15..c8a05d7 100644
      for (uint32_t t : textures)
        if (t) com::Release(t);
      if (surf) com::Release(surf);
-@@ -416,6 +463,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
+@@ -332,7 +380,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+ }
+ 
+ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetCaps", D3DD7_GetCaps, 2) {
+-  guest::D3DDEVICEDESC7 d = DeviceDesc(Dev(c)->tnl);
++  guest::D3DDEVICEDESC7 d = DeviceDesc(Dev(c)->tnl, Gfx()->MaxMultisample() != 0);
+   std::memcpy(GPtr(Arg(c, 1)), &d, sizeof d);
+   return D3D_OK;
+ }
+@@ -416,6 +464,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTransform", D3DD7_SetTransform, 3) {
    Device* d = Dev(c);
    const guest::D3DMATRIX& m = *G<guest::D3DMATRIX>(Arg(c, 2));
@@ -662,7 +766,7 @@ index ba9ae15..c8a05d7 100644
    d->transforms[Arg(c, 1)] = m;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &m, 64);
    return D3D_OK;
-@@ -439,6 +487,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -439,6 +488,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
    for (int i = 0; i < 4; i++)
      for (int j = 0; j < 4; j++)
        for (int k = 0; k < 4; k++) r.m[i][j] += b.m[i][k] * a.m[k][j];
@@ -670,7 +774,7 @@ index ba9ae15..c8a05d7 100644
    d->transforms[Arg(c, 1)] = r;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &r, 64);
    return D3D_OK;
-@@ -446,6 +495,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -446,6 +496,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetViewport", D3DD7_SetViewport, 2) {
    Device* d = Dev(c);
@@ -678,7 +782,7 @@ index ba9ae15..c8a05d7 100644
    d->viewport = *G<guest::D3DVIEWPORT7>(Arg(c, 1));
    const auto& v = d->viewport;
    d->ff.viewport = {v.dwX, v.dwY, v.dwWidth, v.dwHeight, v.dvMinZ, v.dvMaxZ};
-@@ -459,6 +509,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
+@@ -459,6 +510,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetMaterial", D3DD7_SetMaterial, 2) {
    Device* d = Dev(c);
@@ -686,7 +790,7 @@ index ba9ae15..c8a05d7 100644
    d->material = *G<guest::D3DMATERIAL7>(Arg(c, 1));
    static_assert(sizeof d->ff.material == sizeof d->material);
    std::memcpy(&d->ff.material, &d->material, sizeof d->material);
-@@ -491,9 +542,101 @@ void SyncLights(Device& d) {
+@@ -491,9 +543,101 @@ void SyncLights(Device& d) {
    }
  }
  
@@ -788,7 +892,7 @@ index ba9ae15..c8a05d7 100644
    d->lights[Arg(c, 1)] = l;
    SyncLights(*d);
    return D3D_OK;
-@@ -509,6 +652,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
+@@ -509,6 +653,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::LightEnable", D3DD7_LightEnable, 3) {
    Device* d = Dev(c);
@@ -796,7 +900,7 @@ index ba9ae15..c8a05d7 100644
    d->light_on[Arg(c, 1)] = Arg(c, 2) != 0;
    SyncLights(*d);
    return D3D_OK;
-@@ -524,6 +668,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
+@@ -524,6 +669,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
    Device* d = Dev(c);
    uint32_t s = Arg(c, 1), v = Arg(c, 2);
    if (s >= 256) return D3D_OK;
@@ -804,7 +908,7 @@ index ba9ae15..c8a05d7 100644
    d->ff.rs[s] = v;
    return D3D_OK;
  }
-@@ -539,6 +684,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
+@@ -539,6 +685,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
    Device* d = Dev(c);
    uint32_t st = Arg(c, 1), type = Arg(c, 2), v = Arg(c, 3);
    if (st >= 8 || type >= 33) return D3D_OK;
@@ -815,7 +919,7 @@ index ba9ae15..c8a05d7 100644
    d->ff.tss[st][type] = v;
    // D3DTSS_ADDRESS sets the addressing of both u and v.
    if (type == 12) d->ff.tss[st][13] = d->ff.tss[st][14] = v;
-@@ -558,6 +707,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
+@@ -558,10 +708,11 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
    if (st >= 8) return D3DERR_INVALIDCALL;
    Surface* s = surf ? com::As<Surface>(surf) : nullptr;
    if (surf && !s) return D3DERR_INVALIDCALL;
@@ -823,7 +927,12 @@ index ba9ae15..c8a05d7 100644
    if (surf) com::AddRef(surf);
    if (d->textures[st]) com::Release(d->textures[st]);
    d->textures[st] = surf;
-@@ -574,6 +724,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
+-  d->ff.textures[st] = s ? s->tex : 0;
++  d->ff.textures[st] = s ? UseTexture(*s) : 0;
+   return D3D_OK;
+ }
+ 
+@@ -574,6 +725,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
    return D3D_OK;
  }
  
@@ -896,7 +1005,7 @@ index ba9ae15..c8a05d7 100644
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
    Wr32(Arg(c, 1), 1);
    return D3D_OK;
-@@ -583,6 +799,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
+@@ -583,6 +800,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
    Device* d = Dev(c);
    uint32_t i = Arg(c, 1);
    if (i >= 32) return D3DERR_INVALIDCALL;
@@ -1020,10 +1129,16 @@ index 0000000..13bcd29
 +
 +}  // namespace recomp
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
-index 34266a6..54d68dd 100644
+index 34266a6..ca4a7e2 100644
 --- a/platforms/win32/src/win32/ddraw.cpp
 +++ b/platforms/win32/src/win32/ddraw.cpp
-@@ -28,12 +28,23 @@
+@@ -23,17 +23,29 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <utility>
+ #include <vector>
+ 
  #include "runtime/gfx/present.h"
  #include "runtime/log.h"
  #include "win32/ddraw_impl.h"
@@ -1047,7 +1162,7 @@ index 34266a6..54d68dd 100644
  
  namespace recomp::ddraw {
  
-@@ -43,7 +54,10 @@ using guest::DDSURFACEDESC2;
+@@ -43,7 +55,10 @@ using guest::DDSURFACEDESC2;
  namespace {
  
  constexpr guest::GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
@@ -1058,7 +1173,40 @@ index 34266a6..54d68dd 100644
  constexpr guest::GUID kIID_IDirectDrawGammaControl = {0x69C11C3E, 0xB46B, 0x11D1, {0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E}};
  
  // GameConfig::video_memory_mb, with 8 MB in use (the primary surface).
-@@ -312,7 +326,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
+@@ -181,7 +196,7 @@ void PixelFormatFromFormat(gfx::Format f, DDPIXELFORMAT* pf) {
+     case F::D32: z(32, 0xFFFFFFFF, 0, 0); break;
+     case F::DXT1: case F::DXT2: case F::DXT3: case F::DXT4: case F::DXT5:
+       pf->dwFlags = DDPF_FOURCC;
+-      pf->dwFourCC = 0x30545844 + (uint32_t(f) - uint32_t(F::DXT1) + 1);
++      pf->dwFourCC = 0x31545844 + ((uint32_t(f) - uint32_t(F::DXT1)) << 24);  // "DXT1".."DXT5"
+       break;
+     default: break;
+   }
+@@ -209,10 +224,23 @@ Surface::~Surface() {
+ 
+ void UploadLevel(Surface& s) {
+   if (!s.tex || !s.mem) return;
++  if (s.levels && !s.levels->used) {
++    s.stale = true;
++    return;
++  }
+   gfx::Rect r{0, 0, s.width, s.height};
+   Gfx()->UpdateTexture(s.tex, s.level, r, GPtr(s.mem), s.pitch);
+ }
+ 
++gfx::TextureId UseTexture(Surface& s) {
++  if (s.levels && !s.levels->used) {
++    s.levels->used = true;
++    for (Surface* l : s.levels->all)
++      if (std::exchange(l->stale, false)) UploadLevel(*l);
++  }
++  return s.tex;
++}
++
+ namespace {
+ 
+ uint32_t SurfaceVtable() {
+@@ -312,7 +340,9 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
      w = PrimaryWidth();
      h = PrimaryHeight();
      fmt = PrimaryFormat();
@@ -1069,7 +1217,24 @@ index 34266a6..54d68dd 100644
      auto prim = NewSurface(Surface::Kind::Primary, w, h, fmt,
                             caps | DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM |
                                 DDSCAPS_FRONTBUFFER,
-@@ -443,6 +459,39 @@ bool InSurface(const guest::RECT& r, const Surface& s) {
+@@ -382,12 +412,16 @@ uint32_t CreateSurfaceImpl(uint32_t desc_va, uint32_t* out) {
+         Gfx()->CreateTexture(w, h, levels, fmt, (caps & DDSCAPS_3DDEVICE) != 0);
+     if (!tex) return DDERR_OUTOFVIDEOMEMORY;
+     std::shared_ptr<Surface> top, prev;
++    auto chain = std::make_shared<Surface::Levels>();
++    chain->used = caps & DDSCAPS_3DDEVICE;
+     for (int l = 0; l < levels; l++) {
+       int lw = std::max(1, w >> l), lh = std::max(1, h >> l);
+       auto s = NewSurface(Surface::Kind::Texture, lw, lh, fmt, tcaps,
+                           caps2 | (l ? DDSCAPS2_MIPMAPSUBLEVEL : 0));
+       s->tex = tex;
+       s->level = l;
++      s->levels = chain;
++      chain->all.push_back(s.get());
+       AllocMem(*s);
+       s->desc.lPitch = int32_t(s->pitch);
+       if (l == 0 && levels > 1) {
+@@ -443,6 +477,39 @@ bool InSurface(const guest::RECT& r, const Surface& s) {
           r.right <= s.width && r.bottom <= s.height;
  }
  
@@ -1109,7 +1274,71 @@ index 34266a6..54d68dd 100644
  // Memory-to-memory blit with optional stretch (nearest) and source key.
  void BlitMem(Surface& dst, const guest::RECT& dr, Surface& src,
               const guest::RECT& sr, bool key, uint32_t keyval) {
-@@ -616,6 +665,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
+@@ -451,12 +518,19 @@ void BlitMem(Surface& dst, const guest::RECT& dr, Surface& src,
+   int sw = sr.right - sr.left, sh = sr.bottom - sr.top;
+   if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0) return;
+   bool same = dst.fmt == src.fmt;
++  if (same && !key && dw == sw && dh == sh && &dst != &src) {
++    for (int y = 0; y < dh; y++)
++      std::memcpy(GPtr(dst.mem + uint32_t(dr.top + y) * dst.pitch + uint32_t(dr.left) * dbpp),
++                  GPtr(src.mem + uint32_t(sr.top + y) * src.pitch + uint32_t(sr.left) * sbpp),
++                  size_t(dw) * dbpp);
++    return;
++  }
+   for (int y = 0; y < dh; y++) {
+     int sy = sr.top + y * sh / dh;
+     for (int x = 0; x < dw; x++) {
+       int sx = sr.left + x * sw / dw;
+       const uint8_t* sp = GPtr(src.mem + uint32_t(sy) * src.pitch + uint32_t(sx) * sbpp);
+-      if (key && gfx::RawPixel(sp, src.fmt) == keyval) continue;
++      if (key && gfx::KeyPixel(sp, src.fmt) == (keyval & gfx::KeyMask(src.fmt))) continue;
+       uint8_t* dp = GPtr(dst.mem + uint32_t(dr.top + y) * dst.pitch + uint32_t(dr.left + x) * dbpp);
+       if (same)
+         std::memcpy(dp, sp, sbpp);
+@@ -490,7 +564,7 @@ void Pull(Surface& s, const guest::RECT& r) {
+ void PushFront(Surface& s, const gfx::Rect& r) {
+   if (r.right <= r.left || r.bottom <= r.top) return;
+   Gfx()->BlitFront(GPtr(s.mem), s.pitch, s.fmt, r, r);
+-  if (SDL_GetTicks() - g_last_present_ms > 50) Gfx()->PresentFront();
++  if (SDL_GetTicks() - g_last_present_ms > 50) gfx::PresentFrontWithDevAids(*Gfx(), s.width, s.height);
+ }
+ 
+ // `fill_raw` is DDBLTFX's dwFillColor/dwFillDepth union.
+@@ -576,8 +650,33 @@ uint32_t BltImpl(Surface& dst, const guest::RECT& dr, Surface* src,
+   return DD_OK;
+ }
+ 
++// The next smaller mip level of a texture level, or null.
++Surface* NextLevel(const Surface& s) {
++  for (const auto& a : s.attached)
++    if (a->desc.ddsCaps.dwCaps2 & DDSCAPS2_MIPMAPSUBLEVEL) return a.get();
++  return nullptr;
++}
++
+ }  // namespace
+ 
++uint32_t LoadTexture(Surface& dst, int dx, int dy, Surface& src, guest::RECT sr) {
++  Surface *d = &dst, *s = &src;
++  while (d && s) {
++    const int w = sr.right - sr.left, h = sr.bottom - sr.top;
++    const guest::RECT dr{dx, dy, dx + w, dy + h};
++    if (!InSurface(sr, *s) || !InSurface(dr, *d)) return DDERR_INVALIDRECT;
++    if (uint32_t hr = BltImpl(*d, dr, s, sr, false, 0, false, false, 0)) return hr;
++    d = NextLevel(*d);
++    s = NextLevel(*s);
++    if (!d || !s) break;
++    // Half the rectangle at half the place, at least a pixel of it.
++    sr.left /= 2, sr.top /= 2, dx /= 2, dy /= 2;
++    sr.right = sr.left + std::max(1, w / 2);
++    sr.bottom = sr.top + std::max(1, h / 2);
++  }
++  return DD_OK;
++}
++
+ }  // namespace recomp::ddraw
+ 
+ namespace recomp::hle {
+@@ -616,6 +715,20 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
    return DD_OK;
  }
  
@@ -1130,7 +1359,7 @@ index 34266a6..54d68dd 100644
  HLE("ddraw.dll", DirectDrawCreateEx, 4) {
    uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
    if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
-@@ -632,7 +695,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
+@@ -632,7 +745,9 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -1141,7 +1370,7 @@ index 34266a6..54d68dd 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -802,7 +867,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
+@@ -802,7 +917,10 @@ HLE_NAMED("ddraw.dll", "IDirectDraw7::CreateSurface", DD7_CreateSurface, 4) {
  
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::QueryInterface", DDS7_QueryInterface, 3) {
    uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
@@ -1153,15 +1382,18 @@ index 34266a6..54d68dd 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -965,6 +1033,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
+@@ -964,7 +1082,10 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
+   uint32_t fillv = fx ? G<guest::DDBLTFX>(fx)->dwFillColor : 0;
    guest::RECT dr = ReadRect(drect, *dst);
    guest::RECT sr = src ? ReadRect(srect, *src) : guest::RECT{};
++  if (Game().place_blit)
++    Game().place_blit(Rd32(c.esp), dst->width, dst->height, &dr.left, &dr.top, &dr.right, &dr.bottom);
    if (!InSurface(dr, *dst) || (src && !InSurface(sr, *src))) return DDERR_INVALIDRECT;
 +  if (SkipCursorBlit(Rd32(c.esp), *dst, dr)) return DD_OK;
    return BltImpl(*dst, dr, src, sr, key, keyval, fill, zfill, fillv);
  }
  
-@@ -978,6 +1047,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
+@@ -978,6 +1099,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
    if (!InSurface(sr, *src) || x > dst->width || y > dst->height) return DDERR_INVALIDRECT;
    guest::RECT dr{x, y, x + (sr.right - sr.left), y + (sr.bottom - sr.top)};
    if (!InSurface(dr, *dst)) return DDERR_INVALIDRECT;
@@ -1169,7 +1401,7 @@ index 34266a6..54d68dd 100644
    bool key = (flags & 1) && src->has_ck_src;  // DDBLTFAST_SRCCOLORKEY
    return BltImpl(*dst, dr, src, sr, key, src->ck_src.dwColorSpaceLowValue,
                   false, false, 0);
-@@ -1015,8 +1085,50 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+@@ -1015,8 +1137,48 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
    return DDERR_NOCOLORKEY;
  }
  
@@ -1201,25 +1433,60 @@ index 34266a6..54d68dd 100644
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::IsLost", DDS7_IsLost, 1) { return DD_OK; }
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Restore", DDS7_Restore, 1) { return DD_OK; }
 +// IDirect3DDevice7::Load(dst_surface, dst_point, src_surface, src_rect,
-+// flags): a surface copy through the device.
++// flags): a texture copy through the device, mip levels included.
 +HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Load", D3DD7_Load, 6) {
 +  Surface* dst = com::As<Surface>(Arg(c, 1));
 +  Surface* src = com::As<Surface>(Arg(c, 3));
 +  if (!dst || !src) return DDERR_INVALIDPARAMS;
-+  guest::RECT sr = Arg(c, 4) ? *G<guest::RECT>(Arg(c, 4)) : FullRect(*src);
-+  int dw = sr.right - sr.left, dh = sr.bottom - sr.top;
++  guest::RECT sr = ReadRect(Arg(c, 4), *src);
 +  int dx = 0, dy = 0;
 +  if (Arg(c, 2)) {
 +    dx = int32_t(Rd32(Arg(c, 2)));
 +    dy = int32_t(Rd32(Arg(c, 2) + 4));
 +  }
-+  guest::RECT dr{dx, dy, dx + dw, dy + dh};
-+  return BltImpl(*dst, dr, src, sr, false, 0, false, false, 0);
++  return LoadTexture(*dst, dx, dy, *src, sr);
 +}
 +
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::PageLock", DDS7_PageLock, 2) { return DD_OK; }
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::PageUnlock", DDS7_PageUnlock, 2) { return DD_OK; }
  HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetBltStatus", DDS7_GetBltStatus, 2) { return DD_OK; }
+diff --git a/platforms/win32/src/win32/ddraw_impl.h b/platforms/win32/src/win32/ddraw_impl.h
+index b7b2d9e..943a96d 100644
+--- a/platforms/win32/src/win32/ddraw_impl.h
++++ b/platforms/win32/src/win32/ddraw_impl.h
+@@ -94,6 +94,14 @@ struct Surface : com::Object {
+   uint32_t mem = 0;  // guest memory (lock shadow / system memory surface)
+   gfx::TextureId tex = 0;  // texture (shared by all mip levels)
+   int level = 0;           // mip level of this surface in `tex`
++  // A texture is uploaded from its first use on (UseTexture): games lock
++  // staging textures that are only ever the source of a Load or Blt.
++  struct Levels {
++    bool used = false;
++    std::vector<Surface*> all;  // they live as long as the top one
++  };
++  std::shared_ptr<Levels> levels;  // shared by all mip levels
++  bool stale = false;              // `mem` changed while not `used`
+   gfx::DepthId depth = 0;
+   // Chain / mips / z, each holding a reference: the one a surface created
+   // with it (implicit) was published with, AddAttachedSurface's own.
+@@ -113,8 +121,16 @@ struct Surface : com::Object {
+   ~Surface() override;
+ };
+ 
+-// Uploads a texture level's guest memory to the gfx texture.
++// Uploads a texture level's guest memory to the gfx texture, or leaves
++// that to UseTexture if nothing has drawn with the texture yet.
+ void UploadLevel(Surface& s);
++// The gfx texture of `s`, to draw with or into: uploads what UploadLevel
++// put off.
++gfx::TextureId UseTexture(Surface& s);
++
++// IDirect3DDevice7::Load: copies `sr` of `src` to (dx, dy) of `dst`, and
++// the halved rectangle of each smaller mip level both textures have.
++uint32_t LoadTexture(Surface& dst, int dx, int dy, Surface& src, guest::RECT sr);
+ 
+ // New IDirect3D7 for an IDirectDraw7 (QueryInterface), d3d7.cpp.
+ uint32_t D3D7For(uint32_t dd);
 diff --git a/platforms/win32/src/win32/dinput.cpp b/platforms/win32/src/win32/dinput.cpp
 new file mode 100644
 index 0000000..4ac2dfa
@@ -4179,7 +4446,7 @@ index 78e8890..1dc48c0 100644
      // A DLL lifted at another base, or not at all, has no functions here.
      if (m.img.entry && !IsLifted(m.img.entry))
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
-index b95bb79..6e001fb 100644
+index b95bb79..06a22fc 100644
 --- a/platforms/win32/src/win32/process.h
 +++ b/platforms/win32/src/win32/process.h
 @@ -8,6 +8,7 @@
@@ -4209,7 +4476,7 @@ index b95bb79..6e001fb 100644
  
    // Optional: where the game keeps its own cursor and how it scales
    // pointer movement, for games that re-centre the pointer every frame
-@@ -40,6 +53,19 @@ struct GameConfig : recomp::GameConfig {
+@@ -40,6 +53,27 @@ struct GameConfig : recomp::GameConfig {
    bool (*game_cursor)(uint32_t userdata, int32_t* x, int32_t* y, float* kx,
                        float* ky) = nullptr;
  
@@ -4226,10 +4493,18 @@ index b95bb79..6e001fb 100644
 +  bool (*host_cursor)(const HostCursorServices& services, HostCursorImage* out) = nullptr;
 +  bool (*skip_blit)(const BlitInfo& blit) = nullptr;
 +
++  // Optional: may move or resize the destination (pixels, right and bottom
++  // exclusive) of a DirectDraw Blt, made by the guest code that returns to
++  // `caller`, on a surface of surface_w x surface_h. For a game whose own
++  // placing leaves the surface at sizes it was not made for: DirectDraw
++  // fails such a blit (DDERR_INVALIDRECT) and nothing is drawn.
++  void (*place_blit)(uint32_t caller, int surface_w, int surface_h, int32_t* left, int32_t* top,
++                     int32_t* right, int32_t* bottom) = nullptr;
++
    // How a game window that covers the whole screen the game sees (a
    // fullscreen window after a display mode change, DirectDraw exclusive
    // mode) is shown on the host. The frame keeps its aspect either way
-@@ -53,6 +79,22 @@ struct GameConfig : recomp::GameConfig {
+@@ -53,6 +87,22 @@ struct GameConfig : recomp::GameConfig {
    };
    Fullscreen fullscreen = Fullscreen::Desktop;
  
@@ -6054,10 +6329,10 @@ index 0000000..0e4f179
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/tests/CMakeLists.txt b/platforms/win32/tests/CMakeLists.txt
-index 3680525..2e2d78b 100644
+index 3680525..40fdb48 100644
 --- a/platforms/win32/tests/CMakeLists.txt
 +++ b/platforms/win32/tests/CMakeLists.txt
-@@ -12,3 +12,32 @@ add_test(NAME win32_text COMMAND win32_text_test)
+@@ -12,3 +12,54 @@ add_test(NAME win32_text COMMAND win32_text_test)
  add_executable(pe_test pe_test.cpp)
  target_link_libraries(pe_test PRIVATE recomp_pe)
  add_test(NAME pe COMMAND pe_test)
@@ -6090,6 +6365,152 @@ index 3680525..2e2d78b 100644
 +  target_link_libraries(hle_abi_win32_test PRIVATE recomp_dsound)
 +endif()
 +add_test(NAME hle_abi_win32 COMMAND hle_abi_win32_test)
++
++# ddraw_format_test: the DirectDraw pixel formats games see (DXT FOURCCs).
++if(TARGET recomp_d3d7)
++  add_executable(ddraw_format_test ddraw_format_test.cpp)
++  target_include_directories(ddraw_format_test PRIVATE ${RECOMP_ROOT}/src ../src)
++  target_link_libraries(ddraw_format_test PRIVATE recomp_d3d7)
++  add_test(NAME ddraw_format COMMAND ddraw_format_test)
++
++  # ddraw_load_test: IDirect3DDevice7::Load copies every mip level.
++  add_executable(ddraw_load_test ddraw_load_test.cpp)
++  target_include_directories(ddraw_load_test PRIVATE ${RECOMP_ROOT}/src ../src)
++  target_link_libraries(ddraw_load_test PRIVATE recomp_d3d7)
++  add_test(NAME ddraw_load COMMAND ddraw_load_test)
++endif()
++
++# bink_test: the frame counters games end a movie by.
++if(TARGET recomp_bink)
++  add_executable(bink_test bink_test.cpp)
++  target_include_directories(bink_test PRIVATE ${RECOMP_ROOT}/src ../src)
++  target_link_libraries(bink_test PRIVATE recomp_win32 recomp_bink)
++  add_test(NAME bink COMMAND bink_test)
++endif()
+diff --git a/platforms/win32/tests/bink_test.cpp b/platforms/win32/tests/bink_test.cpp
+new file mode 100644
+index 0000000..4adcab2
+--- /dev/null
++++ b/platforms/win32/tests/bink_test.cpp
+@@ -0,0 +1,118 @@
++// The Bink counters games play a movie by: LastFrameNum is the frame
++// BinkDoFrame did last, so a loop that runs until it equals Frames ends.
++// The movie is made here, its frames empty of picture data: the counters must
++// not depend on what decodes.
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <initializer_list>
++
++#include "win32/kernel32_state.h"
++#include "win32/process.h"
++#include "x86/hle.h"
++#include "x86/runtime.h"
++
++using namespace recomp;
++
++static int g_fail = 0;
++#define CHECK(c)                                                       \
++  do {                                                                 \
++    if (!(c)) {                                                        \
++      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
++      g_fail++;                                                        \
++    }                                                                  \
++  } while (0)
++
++namespace {
++
++constexpr uint32_t kMem = 0x100000, kSize = 0x10000;
++constexpr uint32_t kFrames = 5, kFromMemory = 0x04000000;
++// BINK: Frames, FrameNum, LastFrameNum.
++constexpr uint32_t kFramesAt = 0x08, kFrameNum = 0x0C, kLastFrameNum = 0x10;
++
++Ctx* g_ctx;
++
++uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
++  Ctx& c = *g_ctx;
++  const uint32_t esp = c.esp;
++  c.esp -= 4 + 4 * uint32_t(args.size());
++  uint32_t at = c.esp + 4;
++  for (uint32_t a : args) Wr32(at, a), at += 4;
++  hle::CallThunk(c, hle::ThunkFor("binkw32.dll", name));
++  CHECK(c.esp == esp);
++  return c.eax;
++}
++
++// A silent 16x16 movie at kMem.
++void MakeMovie() {
++  constexpr uint32_t kHeader = 44, kFrame = 64;
++  const uint32_t data = kHeader + 4 * (kFrames + 1), size = data + kFrame * kFrames;
++  std::memset(GPtr(kMem), 0, size);
++  std::memcpy(GPtr(kMem), "BIKi", 4);
++  const uint32_t header[] = {size - 8, kFrames, kFrame, kFrames, 16, 16, 1000, 1, 0, 0};
++  for (uint32_t i = 0; i < 10; i++) Wr32(kMem + 4 + 4 * i, header[i]);
++  for (uint32_t i = 0; i <= kFrames; i++)  // bit 0: a key frame
++    Wr32(kMem + kHeader + 4 * i, (data + kFrame * i) | (i == 0));
++}
++
++void Test() {
++  MakeMovie();
++
++  const uint32_t b = Call("_BinkOpen@8", {kMem, kFromMemory});
++  CHECK(b != 0);
++  if (!b) return;
++  CHECK(Rd32(b + kFramesAt) == kFrames);
++  CHECK(Rd32(b + kFrameNum) == 1 && Rd32(b + kLastFrameNum) == 0);
++
++  // Evil Islands' player (0x5DB7DE): no BinkNextFrame after the last frame.
++  uint32_t shown = 0;
++  while (Rd32(b + kLastFrameNum) < Rd32(b + kFramesAt) && shown < 100) {
++    Call("_BinkDoFrame@4", {b});
++    shown++;
++    CHECK(Rd32(b + kLastFrameNum) == shown && Rd32(b + kFrameNum) == shown);
++    if (Rd32(b + kLastFrameNum) != Rd32(b + kFramesAt)) Call("_BinkNextFrame@4", {b});
++  }
++  CHECK(shown == kFrames);
++
++  // Its other one (0x5DBDA6) does call it, and looks after.
++  Call("_BinkGoto@12", {b, 1, 0});
++  CHECK(Rd32(b + kFrameNum) == 1 && Rd32(b + kLastFrameNum) == 0);
++  shown = 0;
++  do {
++    Call("_BinkDoFrame@4", {b});
++    Call("_BinkNextFrame@4", {b});
++    shown++;
++  } while (Rd32(b + kLastFrameNum) < Rd32(b + kFramesAt) && shown < 100);
++  CHECK(shown == kFrames);
++  Call("_BinkClose@4", {b});
++}
++
++}  // namespace
++
++int main() {
++  auto* p = new Process;
++  g_proc = p;
++  g_win32 = new Win32Process;
++  // As RunProcess sets a 32-bit process up, without a game.
++  if (!p->mem.Reserve(32)) {
++    std::printf("cannot set up guest memory\n");
++    return 1;
++  }
++  p->vm.Init(&p->mem, 0x00010000, kThunkBase);
++  p->vm.MarkReserved(kMem, kSize);
++  if (!p->mem.Commit(kMem, kSize, Prot::RW) || !p->mem.Commit(kPebVa, 0x1000, Prot::RW)) {
++    std::printf("cannot set up guest memory\n");
++    return 1;
++  }
++  InitKernel32State();
++  RunMainThread(CreateGuestThread(0x100000), [](Ctx& c) -> uint64_t {
++    g_ctx = &c;
++    Test();
++    return 0;
++  });
++  if (g_fail) return 1;
++  std::puts("bink_test: ok");
++  std::fflush(stdout);
++  std::_Exit(0);  // the leaked process outlives its users
++}
 diff --git a/platforms/win32/tests/dblclick_test.cpp b/platforms/win32/tests/dblclick_test.cpp
 new file mode 100644
 index 0000000..52e4c65
@@ -6153,6 +6574,219 @@ index 0000000..52e4c65
 +  if (g_failures) return 1;
 +  std::printf("dblclick_test: ok\n");
 +  return 0;
++}
+diff --git a/platforms/win32/tests/ddraw_format_test.cpp b/platforms/win32/tests/ddraw_format_test.cpp
+new file mode 100644
+index 0000000..2f46ce1
+--- /dev/null
++++ b/platforms/win32/tests/ddraw_format_test.cpp
+@@ -0,0 +1,77 @@
++// Tests of the DirectDraw pixel formats reported to games
++// (EnumTextureFormats, GetSurfaceDesc): the FOURCC codes of the compressed
++// ones, and every enumerated format read back as itself; and of
++// gfx::DecodeRow, which unpacks their pixels.
++
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "win32/ddraw_impl.h"
++
++using recomp::ddraw::DDPF_FOURCC;
++using recomp::ddraw::FormatFromPixelFormat;
++using recomp::ddraw::PixelFormatFromFormat;
++using recomp::guest::DDPIXELFORMAT;
++using F = recomp::gfx::Format;
++
++static int g_fail = 0;
++#define CHECK(c)                                                       \
++  do {                                                                 \
++    if (!(c)) {                                                        \
++      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
++      g_fail++;                                                        \
++    }                                                                  \
++  } while (0)
++
++int main() {
++  // The code is its four characters in memory order.
++  const struct { F f; const char* code; } kDxt[] = {
++      {F::DXT1, "DXT1"}, {F::DXT2, "DXT2"}, {F::DXT3, "DXT3"},
++      {F::DXT4, "DXT4"}, {F::DXT5, "DXT5"}};
++  for (const auto& d : kDxt) {
++    DDPIXELFORMAT pf;
++    PixelFormatFromFormat(d.f, &pf);
++    CHECK(pf.dwFlags == DDPF_FOURCC);
++    CHECK(std::memcmp(&pf.dwFourCC, d.code, 4) == 0);
++  }
++  for (F f : {F::A8R8G8B8, F::X8R8G8B8, F::R5G6B5, F::X1R5G5B5, F::A1R5G5B5,
++              F::A4R4G4B4, F::DXT1, F::DXT2, F::DXT3, F::DXT4, F::DXT5}) {
++    DDPIXELFORMAT pf;
++    PixelFormatFromFormat(f, &pf);
++    CHECK(pf.dwSize == sizeof pf);
++    CHECK(FormatFromPixelFormat(pf) == f);
++  }
++  // gfx::DecodeRow is DecodePixel for a row, here of every 16-bit pixel at
++  // an odd address (and of a format it has no loop of its own for).
++  {
++    std::vector<uint8_t> px(0x10000 * 2 + 1);
++    for (uint32_t v = 0; v < 0x10000; v++) {
++      px[1 + 2 * v] = uint8_t(v);
++      px[2 + 2 * v] = uint8_t(v >> 8);
++    }
++    std::vector<uint32_t> row(0x10000);
++    for (F f : {F::R5G6B5, F::X1R5G5B5, F::A1R5G5B5, F::X4R4G4B4, F::A4R4G4B4, F::A8L8}) {
++      recomp::gfx::DecodeRow(&px[1], f, 0x10000, row.data());
++      int bad = 0;
++      for (uint32_t v = 0; v < 0x10000; v++)
++        bad += row[v] != recomp::gfx::DecodePixel(&px[1 + 2 * v], f);
++      CHECK(bad == 0);
++    }
++  }
++  // A colour key compares the colour channels only: the unused byte of an
++  // X8R8G8B8 pixel (a game's code may leave 0xFF there) and alpha never count.
++  {
++    namespace gfx = recomp::gfx;
++    const uint8_t x8[4] = {0x10, 0x20, 0x30, 0xFF};  // B G R X in memory
++    CHECK(gfx::KeyPixel(x8, F::X8R8G8B8) == (0x302010u & gfx::KeyMask(F::X8R8G8B8)));
++    CHECK(gfx::KeyPixel(x8, F::X8R8G8B8) == 0x302010u);
++    CHECK(gfx::KeyPixel(x8, F::A8R8G8B8) == 0x302010u);
++    const uint8_t a1[2] = {0x1F, 0xFC};  // 0xFC1F: alpha bit set, colour 0x7C1F
++    CHECK(gfx::KeyPixel(a1, F::A1R5G5B5) == 0x7C1Fu);
++    CHECK(gfx::KeyPixel(a1, F::R5G6B5) == 0xFC1Fu);
++  }
++  if (g_fail) return 1;
++  std::puts("ddraw_format_test: ok");
++  return 0;
++}
+diff --git a/platforms/win32/tests/ddraw_load_test.cpp b/platforms/win32/tests/ddraw_load_test.cpp
+new file mode 100644
+index 0000000..288544f
+--- /dev/null
++++ b/platforms/win32/tests/ddraw_load_test.cpp
+@@ -0,0 +1,124 @@
++// Tests of IDirect3DDevice7::Load (ddraw::LoadTexture): every mip level
++// both textures have is copied, whole or a rectangle of it.
++
++#include <cstdio>
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++#include "runtime/gfx/device.h"
++#include "win32/ddraw_impl.h"
++
++using namespace recomp;
++using namespace recomp::ddraw;
++using F = gfx::Format;
++
++static int g_fail = 0;
++#define CHECK(c)                                                       \
++  do {                                                                 \
++    if (!(c)) {                                                        \
++      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); \
++      g_fail++;                                                        \
++    }                                                                  \
++  } while (0)
++
++namespace {
++
++constexpr uint32_t kMem = 0x100000, kSize = 0x100000;
++uint32_t g_next = kMem;
++
++struct Texture {
++  std::vector<Surface*> levels;  // never freed: no heap or gfx device here
++  Surface& top() { return *levels[0]; }
++  uint32_t bytes(int l) {
++    return levels[l]->pitch * gfx::RowCount(levels[l]->fmt, uint32_t(levels[l]->height));
++  }
++  // Whether level `l` is all `v` (but for the padding that ends its rows).
++  bool all(int l, uint8_t v) {
++    const uint8_t* p = GPtr(levels[l]->mem);
++    const uint32_t row = gfx::RowPitch(levels[l]->fmt, uint32_t(levels[l]->width));
++    for (uint32_t i = 0; i < bytes(l); i++)
++      if (i % levels[l]->pitch < row && p[i] != v) return false;
++    return true;
++  }
++  uint8_t at(int l, int x, int y) {
++    return *GPtr(levels[l]->mem + uint32_t(y) * levels[l]->pitch + uint32_t(x) * 2);
++  }
++};
++
++// A texture whose level l is filled with fill + l (0: with 0).
++Texture Make(F fmt, int w, int h, int levels, uint8_t fill) {
++  Texture t;
++  for (int l = 0; l < levels; l++) {
++    auto s = std::make_shared<Surface>();
++    s->kind = Surface::Kind::Texture;
++    s->fmt = fmt;
++    s->width = std::max(1, w >> l);
++    s->height = std::max(1, h >> l);
++    s->pitch = (gfx::RowPitch(fmt, uint32_t(s->width)) + 3) & ~3u;
++    s->level = l;
++    s->desc.ddsCaps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
++    if (l) s->desc.ddsCaps.dwCaps2 = DDSCAPS2_MIPMAPSUBLEVEL;
++    s->mem = g_next;
++    if (l) t.levels.back()->attached.push_back(s);
++    else new std::shared_ptr<Surface>(s);
++    t.levels.push_back(s.get());
++    g_next += (t.bytes(l) + 15) & ~15u;
++    std::memset(GPtr(s->mem), fill ? fill + l : 0, t.bytes(l));
++  }
++  return t;
++}
++
++guest::RECT Full(Texture& t) { return {0, 0, t.top().width, t.top().height}; }
++
++}  // namespace
++
++int main() {
++  auto* p = new Process;
++  if (!p->mem.Reserve(32) || !p->mem.Commit(kMem, kSize, Prot::RW)) {
++    std::printf("cannot set up guest memory\n");
++    return 1;
++  }
++  g_proc = p;
++
++  // The whole chain, down to 1x1 and to DXT levels under a block.
++  for (F fmt : {F::A4R4G4B4, F::A8R8G8B8, F::DXT1, F::DXT3}) {
++    Texture src = Make(fmt, 64, 16, 7, 0x10), dst = Make(fmt, 64, 16, 7, 0);
++    CHECK(LoadTexture(dst.top(), 0, 0, src.top(), Full(src)) == DD_OK);
++    for (int l = 0; l < 7; l++) CHECK(dst.all(l, uint8_t(0x10 + l)));
++  }
++  // Only the levels both have.
++  {
++    Texture src = Make(F::R5G6B5, 32, 32, 6, 0x20), dst = Make(F::R5G6B5, 32, 32, 2, 0);
++    CHECK(LoadTexture(dst.top(), 0, 0, src.top(), Full(src)) == DD_OK);
++    CHECK(dst.all(0, 0x20) && dst.all(1, 0x21));
++    Texture one = Make(F::R5G6B5, 32, 32, 1, 0x30), full = Make(F::R5G6B5, 32, 32, 3, 0x50);
++    CHECK(LoadTexture(full.top(), 0, 0, one.top(), Full(one)) == DD_OK);
++    CHECK(full.all(0, 0x30) && full.all(1, 0x51) && full.all(2, 0x52));
++  }
++  // A rectangle moves and halves with the level.
++  {
++    Texture src = Make(F::R5G6B5, 32, 32, 3, 0x40), dst = Make(F::R5G6B5, 32, 32, 3, 0);
++    CHECK(LoadTexture(dst.top(), 16, 8, src.top(), {0, 0, 8, 8}) == DD_OK);
++    CHECK(dst.at(0, 16, 8) == 0x40 && dst.at(0, 23, 15) == 0x40 && dst.at(0, 24, 8) == 0);
++    CHECK(dst.at(1, 8, 4) == 0x41 && dst.at(1, 11, 7) == 0x41 && dst.at(1, 12, 4) == 0);
++    CHECK(dst.at(2, 4, 2) == 0x42 && dst.at(2, 5, 3) == 0x42 && dst.at(2, 6, 2) == 0);
++    CHECK(LoadTexture(dst.top(), 28, 0, src.top(), {0, 0, 8, 8}) == DDERR_INVALIDRECT);
++  }
++  // A texture nothing has drawn with is not uploaded, only marked: there is
++  // no gfx device here, so an upload would fail.
++  {
++    Texture src = Make(F::A4R4G4B4, 8, 8, 1, 0x60), dst = Make(F::A4R4G4B4, 8, 8, 1, 0);
++    dst.top().tex = 1;
++    dst.top().levels = std::make_shared<Surface::Levels>();
++    dst.top().levels->all.push_back(&dst.top());
++    CHECK(LoadTexture(dst.top(), 0, 0, src.top(), Full(src)) == DD_OK);
++    CHECK(dst.all(0, 0x60) && dst.top().stale && !dst.top().levels->used);
++  }
++  if (g_fail) return 1;
++  std::puts("ddraw_load_test: ok");
++  std::fflush(stdout);
++  std::_Exit(0);  // the leaked process outlives its users
 +}
 diff --git a/platforms/win32/tests/gdi_metrics_test.cpp b/platforms/win32/tests/gdi_metrics_test.cpp
 new file mode 100644
@@ -6640,7 +7274,7 @@ index 7cb8591..d0a79b9 100644
  
  }  // namespace recomp
 diff --git a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
-index ed0c602..70a403d 100644
+index ed0c602..7242234 100644
 --- a/src/runtime/gfx/d3d9_device.cpp
 +++ b/src/runtime/gfx/d3d9_device.cpp
 @@ -390,7 +390,7 @@ class D3D9Device final : public Device {
@@ -6652,6 +7286,15 @@ index ed0c602..70a403d 100644
      dev_->StretchRect(front_, nullptr, swap_, &dst, same ? D3DTEXF_POINT : D3DTEXF_LINEAR);
      dev_->Present(nullptr, nullptr, nullptr, nullptr);
      NotePresentation({bb_w_, bb_h_, swap_w_, swap_h_, r});
+@@ -637,7 +637,7 @@ class D3D9Device final : public Device {
+         continue;
+       }
+       for (int x = 0; x < w; x++, s += bpp) {
+-        if (colorkey && RawPixel(s, fmt) == key)
++        if (colorkey && KeyPixel(s, fmt) == (key & KeyMask(fmt)))
+           d[x] = 0;
+         else
+           d[x] = DecodePixel(s, fmt) | 0xFF000000u;
 diff --git a/src/runtime/gfx/device.cpp b/src/runtime/gfx/device.cpp
 index 83e87ce..70f15f7 100644
 --- a/src/runtime/gfx/device.cpp
@@ -6703,10 +7346,38 @@ index 83e87ce..70f15f7 100644
  }
  
 diff --git a/src/runtime/gfx/device.h b/src/runtime/gfx/device.h
-index be6084b..74b740d 100644
+index be6084b..b2ebfcc 100644
 --- a/src/runtime/gfx/device.h
 +++ b/src/runtime/gfx/device.h
-@@ -514,6 +514,21 @@ class Device {
+@@ -67,9 +67,15 @@ uint32_t RowCount(Format f, uint32_t height);
+ // Single-pixel conversion between uncompressed colour formats and 32-bit
+ // A8R8G8B8 (missing alpha reads as 0xFF). For blits and readbacks.
+ uint32_t DecodePixel(const uint8_t* p, Format f);
++// DecodePixel for `w` pixels in a row.
++void DecodeRow(const uint8_t* p, Format f, int w, uint32_t* out);
+ void EncodePixel(uint8_t* p, Format f, uint32_t argb);
+ // Raw pixel value (as stored) for colour keys and fills.
+ uint32_t RawPixel(const uint8_t* p, Format f);
++// A colour key compares the colour channels only, never alpha or the unused
++// byte of X8R8G8B8: KeyMask is what to AND both the pixel and the key with.
++uint32_t KeyMask(Format f);
++inline uint32_t KeyPixel(const uint8_t* p, Format f) { return RawPixel(p, f) & KeyMask(f); }
+ void PutRawPixel(uint8_t* p, Format f, uint32_t raw);
+ 
+ struct Rect {
+@@ -506,6 +512,11 @@ class Device {
+   // top-left corner, for Present to show: its texels as they are stored,
+   // so an sRGB image's encoded values.
+   virtual void DrawImage(TextureId t, const Rect& r);
++  // The most samples per pixel full-scene antialiasing of the back buffer
++  // offers (0: none), and its use: Draws with the fixed-function state's
++  // ANTIALIAS render state set render the back buffer multisampled
++  // (resolved wherever the image is read or shown).
++  virtual int MaxMultisample() { return 0; }
+ };
+ 
+ // Where a src_w x src_h frame is shown in a dst_w x dst_h output: scaled
+@@ -514,6 +525,21 @@ class Device {
  // system maps the pointer back through it.
  Rect FitRect(int src_w, int src_h, int dst_w, int dst_h);
  
@@ -6910,8 +7581,72 @@ index 0000000..736c8a0
 +bool CurrentVsyncGrid(VsyncGrid* g);
 +
 +}  // namespace recomp::gfx
+diff --git a/src/runtime/gfx/format.cpp b/src/runtime/gfx/format.cpp
+index 6ee8ac3..7ab9d14 100644
+--- a/src/runtime/gfx/format.cpp
++++ b/src/runtime/gfx/format.cpp
+@@ -127,6 +127,15 @@ uint32_t RawPixel(const uint8_t* p, Format f) {
+   }
+ }
+ 
++uint32_t KeyMask(Format f) {
++  switch (f) {
++    case Format::A8R8G8B8: case Format::X8R8G8B8: return 0x00FFFFFFu;
++    case Format::A1R5G5B5: case Format::X1R5G5B5: return 0x7FFFu;
++    case Format::A4R4G4B4: case Format::X4R4G4B4: return 0x0FFFu;
++    default: return 0xFFFFFFFFu;
++  }
++}
++
+ void PutRawPixel(uint8_t* p, Format f, uint32_t v) {
+   switch (BitsPerPixel(f)) {
+     case 32: p[3] = uint8_t(v >> 24); [[fallthrough]];
+@@ -168,6 +177,43 @@ uint32_t DecodePixel(const uint8_t* p, Format f) {
+   }
+ }
+ 
++namespace {
++// DecodePixel with the format known at compile time, so that the compiler
++// can vectorise it. Guest rows may be unaligned.
++template <Format F>
++void DecodeRow16(const uint8_t* p, int w, uint32_t* out) {
++  for (int x = 0; x < w; x++) {
++    uint16_t v16;
++    std::memcpy(&v16, p + size_t(x) * 2, 2);
++    const uint32_t v = v16;
++    if constexpr (F == Format::R5G6B5) {
++      const uint32_t r = v >> 11, g = (v >> 5) & 0x3F, b = v & 0x1F;
++      out[x] = 0xFF000000u | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
++    } else if constexpr (F == Format::X1R5G5B5 || F == Format::A1R5G5B5) {
++      const uint32_t a = F == Format::X1R5G5B5 ? 0xFF : (v >> 15) * 0xFF;
++      const uint32_t r = (v >> 10) & 0x1F, g = (v >> 5) & 0x1F, b = v & 0x1F;
++      out[x] = a << 24 | (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
++    } else {
++      const uint32_t a = F == Format::X4R4G4B4 ? 0xF : v >> 12;
++      out[x] = (a << 24 | (v & 0xF00) << 8 | (v & 0xF0) << 4 | (v & 0xF)) * 0x11;
++    }
++  }
++}
++}  // namespace
++
++void DecodeRow(const uint8_t* p, Format f, int w, uint32_t* out) {
++  switch (f) {
++    case Format::R5G6B5: return DecodeRow16<Format::R5G6B5>(p, w, out);
++    case Format::X1R5G5B5: return DecodeRow16<Format::X1R5G5B5>(p, w, out);
++    case Format::A1R5G5B5: return DecodeRow16<Format::A1R5G5B5>(p, w, out);
++    case Format::X4R4G4B4: return DecodeRow16<Format::X4R4G4B4>(p, w, out);
++    case Format::A4R4G4B4: return DecodeRow16<Format::A4R4G4B4>(p, w, out);
++    default: break;
++  }
++  const uint32_t bpp = BitsPerPixel(f) / 8;
++  for (int x = 0; x < w; x++) out[x] = DecodePixel(p + size_t(x) * bpp, f);
++}
++
+ void EncodePixel(uint8_t* p, Format f, uint32_t c) {
+   uint32_t a = c >> 24, r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+   uint32_t v = 0;
 diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
-index d85a688..4f8a99f 100644
+index d85a688..6bafc72 100644
 --- a/src/runtime/gfx/gpu_device.cpp
 +++ b/src/runtime/gfx/gpu_device.cpp
 @@ -34,6 +34,7 @@
@@ -6922,7 +7657,147 @@ index d85a688..4f8a99f 100644
  #include "runtime/gfx/shader_compile.h"
  #include "runtime/log.h"
  
-@@ -2569,22 +2570,31 @@ void r_color0(inout vec4 c) {
+@@ -304,10 +305,11 @@ struct PipelineKey {
+   // The pass's colour targets: count, SDL formats, write masks of 1-3
+   // (target 0's is write_mask).
+   uint8_t targets, fmt[4], mask[3];
++  uint8_t msaa, pad[3];  // samples of the pass (0: one)
+ 
+   bool operator==(const PipelineKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
+ };
+-static_assert(sizeof(PipelineKey) == 36, "no padding: compared and hashed as bytes");
++static_assert(sizeof(PipelineKey) == 40, "no padding: compared and hashed as bytes");
+ 
+ // A pipeline for translated shaders: the fixed state, the shaders and
+ // D3D9's separate alpha blend.
+@@ -318,7 +320,7 @@ struct ShaderKey {
+ 
+   bool operator==(const ShaderKey& o) const { return std::memcmp(this, &o, sizeof *this) == 0; }
+ };
+-static_assert(sizeof(ShaderKey) == 48, "no padding: compared and hashed as bytes");
++static_assert(sizeof(ShaderKey) == 52, "no padding: compared and hashed as bytes");
+ 
+ template <typename K>
+ struct BytesHash {
+@@ -484,6 +486,8 @@ class GpuDevice final : public Device {
+     for (auto& [k, p] : program_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     for (auto& [id, pr] : programs_) ReleaseProgram(pr);
+     if (present_pipeline_) SDL_ReleaseGPUGraphicsPipeline(dev_, present_pipeline_);
++    ReleaseMultisample();
++    for (auto& [k, m] : msaa_depths_) SDL_ReleaseGPUTexture(dev_, m.tex);
+     for (auto& [k, s] : program_samplers_) SDL_ReleaseGPUSampler(dev_, s);
+     for (auto& [id, sh] : shaders_) SDL_ReleaseGPUShader(dev_, sh.sh);
+     for (auto& [k, s] : samplers_) SDL_ReleaseGPUSampler(dev_, s);
+@@ -514,6 +518,7 @@ class GpuDevice final : public Device {
+       if (*t) SDL_ReleaseGPUTexture(dev_, *t);
+       *t = CreateColor(w, h, 1);
+     }
++    ReleaseMultisample();
+     bb_w_ = w;
+     bb_h_ = h;
+     // Without vsync, mailbox (no tearing, never blocks), as the d3d9
+@@ -784,6 +789,10 @@ class GpuDevice final : public Device {
+       current_depth_ = 0;
+       BindTarget();
+     }
++    if (auto m = msaa_depths_.find(it->second.tex); m != msaa_depths_.end()) {
++      SDL_ReleaseGPUTexture(dev_, m->second.tex);
++      msaa_depths_.erase(m);
++    }
+     SDL_ReleaseGPUTexture(dev_, it->second.tex);
+     depths_.erase(it);
+   }
+@@ -830,6 +839,7 @@ class GpuDevice final : public Device {
+     if (a.right <= a.left || a.bottom <= a.top || b.right <= b.left || b.bottom <= b.top) return;
+     // Draws recorded so far come first (into either texture).
+     Flush();
++    if (d == backbuffer_) msaa_valid_ = false;
+     SDL_GPUCommandBuffer* cmd = Begin();
+     SDL_GPUBlitInfo bi{};
+     bi.source.texture = s;
+@@ -977,6 +987,7 @@ class GpuDevice final : public Device {
+     uint32_t stride = FvfStride(d.fvf);
+     const uint32_t nv = d.vertex_count, first = d.first_vertex;
+     if (!nv || !stride) return;
++    WantSamples(s.rs[2] != 0);
+     auto place = [&](VsLayout& vl) {
+       if (PlaceStreams(d, vl)) return 0u;
+       uint32_t at;
+@@ -1902,7 +1913,8 @@ void r_color0(inout vec4 c) {
+     if (it == textures_.end()) return;
+     const Tex& t = it->second;
+     Flush();
+-    if (!present_pipeline_) CreatePresentPipeline();
++    if (!present_pipeline_) present_pipeline_ = CreatePresentPipeline();
++    msaa_valid_ = false;
+     SDL_GPUCommandBuffer* cmd = Begin();
+     SDL_GPUColorTargetInfo ct{};
+     ct.texture = backbuffer_;
+@@ -2162,6 +2174,11 @@ void r_color0(inout vec4 c) {
+     pass_stencil_ = d && d->stencil;
+     pass_depth_format_ = d ? d->gpu_format : SDL_GPU_TEXTUREFORMAT_INVALID;
+     pass_bias_scale_ = d ? d->bias_scale : 1.0f;
++    // Multisampled where it is the back buffer alone, with a depth buffer
++    // of its size.
++    pass_msaa_ = samples_ && colors[0] == backbuffer_ && !colors[1] && w == bb_w_ && h == bb_h_ &&
++                         (!d || (d->w == bb_w_ && d->h == bb_h_ && d->layers == 1))
++                     ? samples_ : 0;
+   }
+ 
+   // Whether recorded draws or queued uploads use `t`.
+@@ -2388,6 +2405,17 @@ void r_color0(inout vec4 c) {
+     if (draw && (pass_color_ || pass_depth_)) {
+       // A clear clears every target, as D3D9's does.
+       SDL_GPUColorTargetInfo cts[4]{};
++      const bool ms = pass_msaa_ != 0;
++      if (!ms && backbuffer_ && std::find(pass_colors_.begin(), pass_colors_.end(), backbuffer_) != pass_colors_.end())
++        msaa_valid_ = false;  // the multisampled copy no longer matches
++      if (ms) {
++        if (!msaa_color_) {
++          msaa_color_ = MultisampleTexture(SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
++                                           SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, bb_w_, bb_h_);
++          msaa_valid_ = false;
++        }
++        if (!pass_clear_color_ && !msaa_valid_) SeedMultisample(cmd);
++      }
+       for (int i = 0; i < pass_targets_; i++) {
+         SDL_GPUColorTargetInfo& ct = cts[i];
+         ct.texture = pass_colors_[i];
+@@ -2395,14 +2423,30 @@ void r_color0(inout vec4 c) {
+         ct.load_op = pass_clear_color_ ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+         ct.clear_color = clear_color_;
+         ct.store_op = SDL_GPU_STOREOP_STORE;
++        if (ms) {
++          ct.texture = msaa_color_;
++          ct.resolve_texture = backbuffer_;
++          ct.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
++        }
+       }
++      if (ms) msaa_valid_ = true;
+       SDL_GPUDepthStencilTargetInfo dt{};
++      bool fresh = false;
+       if (pass_depth_) {
+         dt.texture = pass_depth_;
+-        dt.load_op = pass_clear_depth_ ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+-        dt.clear_depth = clear_depth_;
++        if (ms) {
++          auto m = msaa_depths_.find(pass_depth_);
++          if (m == msaa_depths_.end())
++            m = msaa_depths_.emplace(pass_depth_, MsaaDepth{MultisampleTexture(
++                    pass_depth_format_, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, bb_w_, bb_h_), true}).first;
++          dt.texture = m->second.tex;
++          fresh = m->second.fresh && !(pass_clear_depth_ && (pass_clear_stencil_ || !pass_stencil_));
++          m->second.fresh = false;
++        }
++        dt.load_op = pass_clear_depth_ || fresh ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
++        dt.clear_depth = pass_clear_depth_ ? clear_depth_ : 1.0f;
+         dt.store_op = SDL_GPU_STOREOP_STORE;
+-        dt.stencil_load_op = pass_clear_stencil_ ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
++        dt.stencil_load_op = pass_clear_stencil_ || fresh ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+         dt.stencil_store_op = SDL_GPU_STOREOP_STORE;
+         dt.clear_stencil = clear_stencil_;
+         dt.layer = Uint8(pass_depth_layer_);
+@@ -2569,22 +2613,31 @@ void r_color0(inout vec4 c) {
      SDL_GPUTexture* sc = nullptr;
      Uint32 sw = 0, sh = 0;
      if (!window_) return;  // no swap chain
@@ -6958,7 +7833,7 @@ index d85a688..4f8a99f 100644
        return;
      }
      const Rect r = FitRect(bb_w_, bb_h_, int(sw), int(sh));
-@@ -2610,7 +2620,7 @@ void r_color0(inout vec4 c) {
+@@ -2610,7 +2663,7 @@ void r_color0(inout vec4 c) {
        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &t, 1, nullptr));
        b.load_op = SDL_GPU_LOADOP_LOAD;
      }
@@ -6967,6 +7842,222 @@ index d85a688..4f8a99f 100644
      SDL_BlitGPUTexture(cmd, &b);
      NotePresentation({bb_w_, bb_h_, int(sw), int(sh), r});
    }
+@@ -2722,7 +2775,6 @@ void r_color0(inout vec4 c) {
+ 
+   static void ConvertToArgb(const uint8_t* src, uint32_t pitch, Format f, int w, int h,
+                             uint32_t* out) {
+-    uint32_t bpp = BitsPerPixel(f) / 8;
+     for (int y = 0; y < h; y++) {
+       const uint8_t* s = src + size_t(y) * pitch;
+       uint32_t* d = out + size_t(y) * uint32_t(w);
+@@ -2732,7 +2784,7 @@ void r_color0(inout vec4 c) {
+         const auto* p = reinterpret_cast<const uint32_t*>(s);
+         for (int x = 0; x < w; x++) d[x] = p[x] | 0xFF000000u;
+       } else {
+-        for (int x = 0; x < w; x++) d[x] = DecodePixel(s + size_t(x) * bpp, f);
++        DecodeRow(s, f, w, d);
+       }
+     }
+   }
+@@ -2756,7 +2808,7 @@ void r_color0(inout vec4 c) {
+       for (int y = 0; y < h; y++) {
+         const uint8_t* s = base + size_t(y) * pitch;
+         for (int x = 0; x < w; x++, s += bpp)
+-          px[size_t(y) * w + x] = RawPixel(s, fmt) == key ? 0 : (DecodePixel(s, fmt) | 0xFF000000u);
++          px[size_t(y) * w + x] = KeyPixel(s, fmt) == (key & KeyMask(fmt)) ? 0 : (DecodePixel(s, fmt) | 0xFF000000u);
+       }
+     }
+     // A pool texture per blit in this flush.
+@@ -2877,6 +2929,7 @@ void r_color0(inout vec4 c) {
+     k.depth_format = uint8_t(pass_depth_format_);
+     // Fixed-function draws write target 0 only.
+     k.targets = uint8_t(pass_targets_);
++    k.msaa = uint8_t(pass_msaa_);
+     for (int i = 0; i < 4; i++) k.fmt[i] = i < pass_targets_ ? pass_fmts_[i] : 0;
+     return k;
+   }
+@@ -2965,7 +3018,7 @@ void r_color0(inout vec4 c) {
+       pi.rasterizer_state.depth_bias_constant_factor = k.bias_const;
+       pi.rasterizer_state.depth_bias_slope_factor = k.bias_slope;
+     }
+-    pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
++    pi.multisample_state.sample_count = SampleCount(k.msaa);
+     auto& ds = pi.depth_stencil_state;
+     ds.enable_depth_test = k.depth_test != 0;
+     ds.enable_depth_write = k.depth_write != 0;
+@@ -3314,6 +3367,7 @@ void r_color0(inout vec4 c) {
+     // The render target size feeds the vertex shader too.
+     vs_cur_.target[0] = float(pass_w_);
+     vs_cur_.target[1] = float(pass_h_);
++    vs_cur_.target[3] = pass_msaa_ ? 1.0f : 0.0f;
+   }
+ 
+   int PushVs(const VsUniforms& u) {
+@@ -3776,6 +3830,7 @@ void r_color0(inout vec4 c) {
+   SDL_GPUGraphicsPipeline* ProgramPipeline(ProgramId id, const PipelineState& st, int targets,
+                                            const std::array<uint8_t, 4>& fmts,
+                                            const Depth* depth) {
++    if (pass_msaa_) FatalF("gfx: a program drawn into a multisampled pass");
+     ProgramKey k{};
+     k.program = id;
+     k.topology = uint8_t(st.topology);
+@@ -3876,7 +3931,7 @@ void r_color0(inout vec4 c) {
+   // DrawImage's: a triangle over the back buffer fetching the image's
+   // texels where the region maps (clamped to it), encoded back to sRGB for
+   // sRGB images, so the back buffer holds the stored values.
+-  void CreatePresentPipeline() {
++  SDL_GPUGraphicsPipeline* CreatePresentPipeline(SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1) {
+     static const char* kVs =
+         "#version 450\n"
+         "void main() {\n"
+@@ -3904,10 +3959,19 @@ void r_color0(inout vec4 c) {
+       if (!GlslToSpirv(i ? kFs : kVs, i ? ShaderStage::Fragment : ShaderStage::Vertex, &spirv, &log))
+         FatalF("gfx: the present shader: %s", log.c_str());
+       SDL_GPUShaderCreateInfo si{};
++#if defined(__APPLE__)
++      std::string msl;
++      if (!SpirvToMsl(spirv, &msl, &log)) FatalF("gfx: the present shader to MSL: %s", log.c_str());
++      si.code = reinterpret_cast<const Uint8*>(msl.c_str());
++      si.code_size = msl.size();
++      si.entrypoint = "main0";
++      si.format = SDL_GPU_SHADERFORMAT_MSL;
++#else
+       si.code = reinterpret_cast<const Uint8*>(spirv.data());
+       si.code_size = spirv.size() * 4;
+       si.entrypoint = "main";
+       si.format = SDL_GPU_SHADERFORMAT_SPIRV;
++#endif
+       si.stage = i ? SDL_GPU_SHADERSTAGE_FRAGMENT : SDL_GPU_SHADERSTAGE_VERTEX;
+       si.num_samplers = i ? 1 : 0;
+       si.num_uniform_buffers = i ? 1 : 0;
+@@ -3918,15 +3982,105 @@ void r_color0(inout vec4 c) {
+     pi.vertex_shader = sh[0];
+     pi.fragment_shader = sh[1];
+     pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+-    pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
++    pi.multisample_state.sample_count = samples;
+     SDL_GPUColorTargetDescription cd{};
+     cd.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+     pi.target_info.color_target_descriptions = &cd;
+     pi.target_info.num_color_targets = 1;
+-    present_pipeline_ = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
+-    if (!present_pipeline_) FatalF("gfx: the present pipeline: %s", SDL_GetError());
++    SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
++    if (!p) FatalF("gfx: the present pipeline: %s", SDL_GetError());
+     SDL_ReleaseGPUShader(dev_, sh[0]);
+     SDL_ReleaseGPUShader(dev_, sh[1]);
++    return p;
++  }
++
++  // ---- full-scene antialiasing
++  //
++  // With samples_ set (a draw's ANTIALIAS state), the passes into the back
++  // buffer draw into a multisampled copy of it, and its depth buffer into
++  // a multisampled copy of that, resolving into the back buffer at the end
++  // of every pass: the back buffer always holds the image, so reads,
++  // Blts, Present and the rest need no resolve of their own. The 2D
++  // blits are draws in the same pass; pixel-aligned quads cover all
++  // samples of their pixels, so they stay as sharp.
++
++  static SDL_GPUSampleCount SampleCount(int n) {
++    return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4
++           : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
++  }
++
++  // The best of 4, 2 samples every format of a back buffer pass supports
++  // (0: none).
++  int BestSamples() {
++    for (int n : {4, 2}) {
++      bool ok = SDL_GPUTextureSupportsSampleCount(dev_, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SampleCount(n));
++      for (SDL_GPUTextureFormat f : {depth24_, depth24s8_, SDL_GPU_TEXTUREFORMAT_D16_UNORM,
++                                     SDL_GPU_TEXTUREFORMAT_D32_FLOAT})
++        ok = ok && (!SupportsDepth(f) || SDL_GPUTextureSupportsSampleCount(dev_, f, SampleCount(n)));
++      if (ok) return n;
++    }
++    return 0;
++  }
++
++ public:
++  int MaxMultisample() override {
++    std::lock_guard<std::recursive_mutex> l(mu_);
++    if (best_samples_ < 0) best_samples_ = BestSamples();
++    return best_samples_;
++  }
++
++ private:
++  // Draws' ANTIALIAS state decides: a change ends the pass.
++  void WantSamples(bool on) {
++    const int n = on ? MaxMultisample() : 0;
++    if (n == samples_) return;
++    Flush();
++    samples_ = n;
++    pass_colors_.fill(nullptr);
++    BindTarget();
++  }
++
++  SDL_GPUTexture* MultisampleTexture(SDL_GPUTextureFormat f, SDL_GPUTextureUsageFlags usage, int w, int h) {
++    SDL_GPUTextureCreateInfo ti{};
++    ti.type = SDL_GPU_TEXTURETYPE_2D;
++    ti.format = f;
++    ti.usage = usage;
++    ti.width = Uint32(w);
++    ti.height = Uint32(h);
++    ti.layer_count_or_depth = 1;
++    ti.num_levels = 1;
++    ti.sample_count = SampleCount(samples_);
++    SDL_GPUTexture* t = SDL_CreateGPUTexture(dev_, &ti);
++    if (!t) FatalF("gfx: a %dx%d multisampled target: %s", w, h, SDL_GetError());
++    return t;
++  }
++
++  // Fills the multisampled copy from the back buffer, where something
++  // else wrote the back buffer since.
++  void SeedMultisample(SDL_GPUCommandBuffer* cmd) {
++    if (!seed_pipeline_) seed_pipeline_ = CreatePresentPipeline(SampleCount(samples_));
++    SDL_GPUColorTargetInfo ct{};
++    ct.texture = msaa_color_;
++    ct.load_op = SDL_GPU_LOADOP_DONT_CARE;
++    ct.store_op = SDL_GPU_STOREOP_STORE;
++    SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
++    SDL_BindGPUGraphicsPipeline(rp, seed_pipeline_);
++    SDL_GPUTextureSamplerBinding tb{backbuffer_, Sampler(SamplerKey{})};
++    SDL_BindGPUFragmentSamplers(rp, 0, &tb, 1);
++    const int32_t ub[8] = {0, 0, bb_w_ - 1, bb_h_ - 1, 0, 0, 0, 0};
++    SDL_PushGPUFragmentUniformData(cmd, 0, ub, sizeof ub);
++    SDL_GPUViewport vp{0, 0, float(bb_w_), float(bb_h_), 0, 1};
++    SDL_SetGPUViewport(rp, &vp);
++    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
++    SDL_EndGPURenderPass(rp);
++  }
++
++  void ReleaseMultisample() {
++    if (msaa_color_) SDL_ReleaseGPUTexture(dev_, msaa_color_);
++    msaa_color_ = nullptr;
++    msaa_valid_ = false;
++    if (seed_pipeline_) SDL_ReleaseGPUGraphicsPipeline(dev_, seed_pipeline_);
++    seed_pipeline_ = nullptr;
+   }
+ 
+   // ---- members
+@@ -3940,6 +4094,18 @@ void r_color0(inout vec4 c) {
+   SDL_GPUTextureFormat depth24s8_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+   SDL_GPUTexture* backbuffer_ = nullptr;  // the game's back buffer
+   SDL_GPUTexture* front_ = nullptr;       // the DirectDraw primary
++  // Full-scene antialiasing (see MultisampleTexture): the samples in use
++  // (0: none), the pass's, the multisampled back buffer and whether it
++  // holds what the back buffer does, and the depth buffers' copies.
++  int samples_ = 0, pass_msaa_ = 0, best_samples_ = -1;
++  SDL_GPUTexture* msaa_color_ = nullptr;
++  bool msaa_valid_ = false;
++  SDL_GPUGraphicsPipeline* seed_pipeline_ = nullptr;
++  struct MsaaDepth {
++    SDL_GPUTexture* tex;
++    bool fresh;
++  };
++  std::map<SDL_GPUTexture*, MsaaDepth> msaa_depths_;
+   SDL_GPUTexture* dummy_ = nullptr;
+   int bb_w_ = 0, bb_h_ = 0;
+   // Mailbox emulated on vsync (ResetSwapChain, Show).
 diff --git a/src/runtime/gfx/host_window.cpp b/src/runtime/gfx/host_window.cpp
 new file mode 100644
 index 0000000..b411779
@@ -7042,10 +8133,10 @@ index 0000000..b411779
 +
 +}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/present.cpp b/src/runtime/gfx/present.cpp
-index 7506145..8e19fb0 100644
+index 7506145..20a87d6 100644
 --- a/src/runtime/gfx/present.cpp
 +++ b/src/runtime/gfx/present.cpp
-@@ -3,16 +3,170 @@
+@@ -3,16 +3,187 @@
  #include "runtime/gfx/present.h"
  
  #include <algorithm>
@@ -7083,7 +8174,9 @@ index 7506145..8e19fb0 100644
 +     "The graphics backend: gpu (SDL_GPU: Metal on macOS, Vulkan elsewhere; the default) or "
 +     "d3d9 (dxvk-native, Linux builds that have it)."},
 +    {"SHOT_EVERY", "debug", "a number of frames",
-+     "Saves every Nth presented frame as SHOT_DIR/frame_NNNNN.bmp."},
++     "Saves every Nth presented frame as SHOT_DIR/frame_NNNNN.bmp, and every image a "
++     "DirectDraw game draws straight to the screen (loading screens, videos) as "
++     "front_NNNNN.bmp."},
 +    {"SHOT_FROM", "debug", "a frame number", "With SHOT_EVERY: the first frame saved."},
 +    {"SHOT_DIR", "debug", "a directory",
 +     "Where SHOT_EVERY frames and scripted-input shots go (default: the current directory)."},
@@ -7190,9 +8283,12 @@ index 7506145..8e19fb0 100644
 +std::mutex g_shot_mu;
 +std::string g_shot_path;  // pending RequestShot, empty if none
 +
-+void SaveFrame(Device& dev, int w, int h, const char* path) {
++void SaveFrame(Device& dev, int w, int h, const char* path, bool front = false) {
 +  std::vector<uint8_t> px(size_t(w) * h * 4);
-+  dev.ReadBack({0, 0, w, h}, px.data(), uint32_t(w * 4), Format::X8R8G8B8);
++  if (front)
++    dev.ReadBackFront({0, 0, w, h}, px.data(), uint32_t(w * 4), Format::X8R8G8B8);
++  else
++    dev.ReadBack({0, 0, w, h}, px.data(), uint32_t(w * 4), Format::X8R8G8B8);
 +  SDL_Surface* surf = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_XRGB8888,
 +                                            px.data(), w * 4);
 +  if (!surf) return;
@@ -7213,10 +8309,22 @@ index 7506145..8e19fb0 100644
 +  g_shot_path = path;
 +}
 +
++void PresentFrontWithDevAids(Device& dev, int w, int h) {
++  static const bool save = Env("SHOT_EVERY") && std::atoi(Env("SHOT_EVERY")) > 0;
++  static int n = 0;
++  if (save) {
++    const char* dir = Env("SHOT_DIR");
++    char path[512];
++    std::snprintf(path, sizeof path, "%s/front_%05d.bmp", dir ? dir : ".", ++n);
++    SaveFrame(dev, w, h, path, true);
++  }
++  dev.PresentFront();
++}
++
  // Dev aid: <ID>_SHOT_EVERY=N saves every Nth presented frame (from frame
  // <ID>_SHOT_FROM on) as $<ID>_SHOT_DIR/frame_NNNNN.bmp (default dir: current
  // directory).
-@@ -28,18 +182,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -28,18 +199,18 @@ void PresentWithDevAids(Device& dev, int w, int h) {
    static int frame = 0;
    frame++;
    if (every > 0 && frame >= from && frame % every == 0) {
@@ -7243,7 +8351,7 @@ index 7506145..8e19fb0 100644
    dev.Present();
    // <ID>_HITCH=ms: report frames that took longer than that.
    static const double hitch_ms = [] {
-@@ -56,8 +210,11 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -56,8 +227,11 @@ void PresentWithDevAids(Device& dev, int w, int h) {
              (now - start) / 1e9);
      last = now;
    }
@@ -7257,7 +8365,7 @@ index 7506145..8e19fb0 100644
    static const double report_s = [] {
      const char* e = Env("FPS_REPORT");
      return e ? std::atof(e) : 0.0;
-@@ -70,12 +227,31 @@ void PresentWithDevAids(Device& dev, int w, int h) {
+@@ -70,12 +244,31 @@ void PresentWithDevAids(Device& dev, int w, int h) {
      if (last) dts.push_back((now - last) / 1e6);
      if (!first) first = now;
      last = now;
@@ -7291,7 +8399,7 @@ index 7506145..8e19fb0 100644
        dts.clear();
        first = now;
      }
-@@ -116,6 +292,7 @@ uint64_t ChosenWindowFlags() {
+@@ -116,6 +309,7 @@ uint64_t ChosenWindowFlags() {
  std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w) {
    std::unique_ptr<Device> d = CreateDevice(ChosenBackend(), w);
    if (!d) FatalF("cannot create the graphics device");
@@ -7300,10 +8408,10 @@ index 7506145..8e19fb0 100644
  }
  
 diff --git a/src/runtime/gfx/present.h b/src/runtime/gfx/present.h
-index 21b7d41..3f123da 100644
+index 21b7d41..690a388 100644
 --- a/src/runtime/gfx/present.h
 +++ b/src/runtime/gfx/present.h
-@@ -10,18 +10,41 @@
+@@ -10,18 +10,44 @@
  
  #include <cstdint>
  #include <memory>
@@ -7314,6 +8422,9 @@ index 21b7d41..3f123da 100644
  namespace recomp::gfx {
  
  void PresentWithDevAids(Device& dev, int w, int h);
++// dev.PresentFront() (a DirectDraw primary drawn to directly), saved as
++// front_NNNNN.bmp when <ID>_SHOT_EVERY is set.
++void PresentFrontWithDevAids(Device& dev, int w, int h);
 +// Caps the rate of PresentWithDevAids (frames per second; <= 0: no cap,
 +// the default). <ID>_MAX_FPS=<fps> overrides it (0: no cap). Presents
 +// without vsync never block, so without a cap a game whose loop is not
@@ -7345,6 +8456,32 @@ index 21b7d41..3f123da 100644
  // Creates the device for `w` on ChosenBackend(); fatal if that fails.
  std::unique_ptr<Device> CreateChosenDevice(SDL_Window* w);
  
+diff --git a/src/runtime/gfx/shaders/ff.vert b/src/runtime/gfx/shaders/ff.vert
+index 4f6ea27..9ec1229 100644
+--- a/src/runtime/gfx/shaders/ff.vert
++++ b/src/runtime/gfx/shaders/ff.vert
+@@ -41,7 +41,7 @@ layout(std140, UNIFORMS_BINDING) uniform VsUniforms {
+   mat4 proj;
+   mat4 tex[8];          // TEXTURE0..7
+   vec4 viewport;        // x, y, width, height (pixels)
+-  vec4 target;          // render target width, height; z: 1 if PROJECTION is perspective
++  vec4 target;          // render target width, height; z: 1 if PROJECTION is perspective; w: 1 if multisampled
+   vec4 ambient;         // AMBIENT render state
+   vec4 mat_diffuse, mat_ambient, mat_specular, mat_emissive;
+   vec4 mat_power;       // x
+@@ -128,6 +128,12 @@ void main() {
+     // Pre-transformed: screen pixels of the render target, z already in
+     // 0..1. D3D9 puts pixel centres on integers, SDL_GPU on halves.
+     float x = Rf(po), y = Rf(po + 4), z = Rf(po + 8), rhw = Rf(po + 12);
++    // A game's clipper cuts at the viewport's left and top pixel centres;
++    // multisampled, that would leave half of those pixels uncovered.
++    if (u.target.w != 0.0) {
++      if (abs(x - u.viewport.x) < 0.01) x = u.viewport.x - 0.5;
++      if (abs(y - u.viewport.y) < 0.01) y = u.viewport.y - 0.5;
++    }
+     float w = (rhw == 0.0 || isinf(rhw) || isnan(rhw)) ? 1.0 : 1.0 / rhw;
+     float nx = (x + 0.5) / u.target.x * 2.0 - 1.0;
+     float ny = 1.0 - (y + 0.5) / u.target.y * 2.0;
 diff --git a/src/runtime/gfx/vsync_grid.h b/src/runtime/gfx/vsync_grid.h
 new file mode 100644
 index 0000000..b5ca2d5
@@ -9443,7 +10580,7 @@ index facea14..10a82b6 100644
  [[gnu::always_inline]] inline uint64_t StoreF64D(double x) { return std::bit_cast<uint64_t>(x); }
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 6b469a2..a089312 100644
+index 6b469a2..2061229 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -50,6 +50,20 @@ target_compile_features(pacing_test PRIVATE cxx_std_20)
@@ -9480,10 +10617,17 @@ index 6b469a2..a089312 100644
  # gfx_ff_test: explicit fixed-function draws (DrawFf) against the
  # stateful ones on SDL_GPU; skipped without a Vulkan device.
    add_executable(gfx_ff_test gfx_ff_test.cpp)
-@@ -152,4 +172,21 @@ if(RECOMP_HOST)
+@@ -152,4 +172,28 @@ if(RECOMP_HOST)
    add_test(NAME gfx_ff COMMAND gfx_ff_test)
    set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
                         ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
++
++# gfx_msaa_test: full-scene antialiasing of the back buffer (the ANTIALIAS
++# render state); skipped without a device that has multisampling.
++  add_executable(gfx_msaa_test gfx_msaa_test.cpp)
++  target_link_libraries(gfx_msaa_test PRIVATE recomp_gfx recomp_log)
++  add_test(NAME gfx_msaa COMMAND gfx_msaa_test)
++  set_tests_properties(gfx_msaa PROPERTIES SKIP_RETURN_CODE 77)
 +
 +# host_window_test: gfx::SetUpHostWindow's square bottom corners on a
 +# real Cocoa window; skipped without a window server.
@@ -9729,6 +10873,161 @@ index 9de9a9d..de15da7 100644
    const size_t page = size_t(sysconf(_SC_PAGESIZE));
    auto* map = static_cast<uint8_t*>(
        mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+diff --git a/tests/gfx_msaa_test.cpp b/tests/gfx_msaa_test.cpp
+new file mode 100644
+index 0000000..56fc8de
+--- /dev/null
++++ b/tests/gfx_msaa_test.cpp
+@@ -0,0 +1,149 @@
++// Full-scene antialiasing on the SDL_GPU backend: with the ANTIALIAS render
++// state set a draw into the back buffer has antialiased edges; with it off
++// the pixels are what they were (no intermediate edge values); 2D blits
++// stay pixel-exact; a Blit and a readback see the resolved image; and the
++// depth buffer keeps its contents across readbacks (a later, farther draw
++// does not overwrite a nearer one). Skipped (77) without a device that
++// has multisampling.
++
++#include <SDL3/SDL.h>
++
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "runtime/gfx/device.h"
++
++namespace {
++
++using namespace recomp::gfx;
++
++constexpr int kSize = 64;
++int failures = 0;
++
++void Check(bool ok, const char* what) {
++  if (!ok) {
++    std::printf("FAIL: %s\n", what);
++    failures++;
++  }
++}
++
++struct V {
++  float x, y, z, rhw;
++  uint32_t color;
++};
++
++std::vector<uint32_t> Read(Device& dev) {
++  std::vector<uint32_t> px(kSize * kSize);
++  dev.ReadBack({0, 0, kSize, kSize}, px.data(), kSize * 4, Format::A8R8G8B8);
++  return px;
++}
++
++void Tri(Device& dev, const FfState& st, float z, uint32_t color, float ox = 0) {
++  const V v[3] = {{4 + ox, 4, z, 1, color}, {60 + ox, 20, z, 1, color}, {20 + ox, 58, z, 1, color}};
++  const uint32_t fvf = 0x004 | 0x040;
++  FfDraw d = FfInterleaved(4, fvf, v, sizeof(V));
++  d.vertex_count = 3;
++  dev.DrawFf(st, d);
++}
++
++int Partial(const std::vector<uint32_t>& px) {  // pixels that are neither black nor white
++  int n = 0;
++  for (uint32_t p : px) n += (p & 0xFFFFFF) != 0 && (p & 0xFFFFFF) != 0xFFFFFF;
++  return n;
++}
++
++}  // namespace
++
++int main() {
++  if (!SDL_Init(SDL_INIT_VIDEO)) {
++    std::printf("skipped: SDL video: %s\n", SDL_GetError());
++    return 77;
++  }
++  std::unique_ptr<Device> dev = CreateGpuDevice(nullptr);
++  if (!dev || !dev->MaxMultisample()) {
++    std::printf("skipped: no SDL_GPU device with multisampling\n");
++    return 77;
++  }
++  dev->ResetSwapChain(kSize, kSize, false);
++  const DepthId depth = dev->CreateDepth(kSize, kSize, Format::D24X8);
++  dev->SetRenderTarget(0, depth);
++
++  FfState st = DefaultFfState();
++  st.viewport = {0, 0, kSize, kSize, 0, 1};
++  st.rs[137] = 0;  // lighting off
++  st.rs[7] = 1;    // ZENABLE
++  st.rs[14] = 1;   // ZWRITEENABLE
++  st.rs[23] = 4;   // ZFUNC LESSEQUAL
++  FfState aa = st;
++  aa.rs[2] = 2;  // ANTIALIAS: SORTINDEPENDENT
++
++  auto draw = [&](const FfState& s) {
++    dev->Clear(0, nullptr, 3, 0xFF000000, 1, 0);
++    Tri(*dev, s, 0.5f, 0xFFFFFFFF);
++    return Read(*dev);
++  };
++  const std::vector<uint32_t> plain = draw(st);
++  Check(Partial(plain) == 0, "without ANTIALIAS the edge pixels are black or white");
++  const std::vector<uint32_t> smooth = draw(aa);
++  Check(Partial(smooth) > 30, "with ANTIALIAS the edge pixels have in-between values");
++  int inside = 0, same = 0;  // pixels well inside the triangle: unchanged
++  for (int y = 0; y < kSize; y++)
++    for (int x = 0; x < kSize; x++)
++      if (plain[size_t(y * kSize + x)] == 0xFFFFFFFF && smooth[size_t(y * kSize + x)] == 0xFFFFFFFF) same++;
++  for (uint32_t p : plain) inside += p == 0xFFFFFFFF;
++  Check(same > inside * 9 / 10, "the inside of the triangle is the same");
++  Check(draw(st) == plain, "switching it off again gives the same pixels as before");
++
++  // Geometry cut at the screen's left and top edge (a game's own clipper)
++  // ends on the centres of the first column and row: they are filled all
++  // the same, as they are without ANTIALIAS.
++  dev->Clear(0, nullptr, 3, 0xFF00FFFF, 1, 0);
++  {
++    const float e = kSize;
++    const V v[6] = {{0, 0, 0.5f, 1, 0xFFFFFFFF}, {e, 0, 0.5f, 1, 0xFFFFFFFF}, {0, e, 0.5f, 1, 0xFFFFFFFF},
++                    {e, 0, 0.5f, 1, 0xFFFFFFFF}, {e, e, 0.5f, 1, 0xFFFFFFFF}, {0, e, 0.5f, 1, 0xFFFFFFFF}};
++    FfDraw d = FfInterleaved(4, 0x004 | 0x040, v, sizeof(V));
++    d.vertex_count = 6;
++    dev->DrawFf(aa, d);
++  }
++  int background = 0;
++  for (uint32_t p : Read(*dev)) background += p != 0xFFFFFFFF;
++  Check(background == 0, "geometry cut at the screen edges fills the first column and row");
++
++  // A 2D blit after a multisampled draw is exact, and the readback after
++  // it sees the draw and the blit.
++  std::vector<uint32_t> img(16 * 16);
++  for (int y = 0; y < 16; y++)
++    for (int x = 0; x < 16; x++) img[size_t(y * 16 + x)] = (x + y) & 1 ? 0xFFFF0000 : 0xFF0000FF;
++  dev->Clear(0, nullptr, 3, 0xFF000000, 1, 0);
++  Tri(*dev, aa, 0.5f, 0xFFFFFFFF);
++  dev->Blit(img.data(), 16 * 4, Format::A8R8G8B8, {0, 0, 16, 16}, {40, 2, 56, 18}, false, 0);
++  const std::vector<uint32_t> mixed = Read(*dev);
++  bool exact = true;
++  for (int y = 0; y < 16; y++)
++    for (int x = 0; x < 16; x++) exact = exact && mixed[size_t((y + 2) * kSize + 40 + x)] == img[size_t(y * 16 + x)];
++  Check(exact, "a 2D blit into the antialiased back buffer is pixel-exact");
++  int lit = 0;
++  for (int y = 25; y < 40; y++)
++    for (int x = 24; x < 34; x++) lit += mixed[size_t(y * kSize + x)] == 0xFFFFFFFF;
++  Check(lit > 140, "the readback shows the triangle");
++
++  // The depth buffer persists across the readback in between.
++  dev->Clear(0, nullptr, 3, 0xFF000000, 1, 0);
++  Tri(*dev, aa, 0.3f, 0xFFFFFFFF);
++  (void)Read(*dev);
++  Tri(*dev, aa, 0.7f, 0xFF00FF00, 0);  // farther, same place: must not show
++  const std::vector<uint32_t> depthed = Read(*dev);
++  int green = 0;
++  for (uint32_t p : depthed) green += (p & 0xFFFFFF) == 0x00FF00;
++  Check(green == 0, "a farther draw after a readback stays behind the nearer one");
++  Tri(*dev, aa, 0.1f, 0xFF00FF00, 0);  // nearer: shows
++  green = 0;
++  for (uint32_t p : Read(*dev)) green += (p & 0xFFFFFF) == 0x00FF00;
++  Check(green > 100, "a nearer draw shows");
++
++  dev->DestroyDepth(depth);
++  if (failures) return 1;
++  std::printf("ok\n");
++}
 diff --git a/tests/host_window_test.cpp b/tests/host_window_test.cpp
 new file mode 100644
 index 0000000..0d9155c
@@ -10643,7 +11942,7 @@ index f0e2cd8..8d08356 100644
                    "\n  fast %04X:%016" PRIX64 " sw=%04X\n  soft %04X:%016" PRIX64
                    " sw=%04X\n",
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
-index 386100c..a7ca8c7 100644
+index 386100c..8a048dc 100644
 --- a/tools/lifter_x86/emit.cpp
 +++ b/tools/lifter_x86/emit.cpp
 @@ -207,6 +207,15 @@ bool IsSse(const ZydisDecodedInstruction& d) {
@@ -10662,7 +11961,25 @@ index 386100c..a7ca8c7 100644
  bool IsFcmov(ZydisMnemonic m) {
    switch (m) {
      case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVBE:
-@@ -633,6 +642,7 @@ class InsnEmitter {
+@@ -359,6 +368,17 @@ class InsnEmitter {
+   bool EmitInRunDouble(X87Sim& sim, const std::string& fail, bool* can_fail);
+ 
+  private:
++  // The instruction is one of a folded FILD/FISTP m64 copy pair
++  // (Emitter::FindFildCopies): not an x87 instruction any more.
++  bool Folded() const {
++    return f_.fild_copy_load.count(in_.va) || f_.fild_copy_store.count(in_.va);
++  }
++  void EmitFildCopy();
++  bool PrepareMem_Check() const {
++    for (int i = 0; i < Nvis(); i++)
++      if (IsMem(i) && !AddrOk(i)) return false;
++    return true;
++  }
+   bool EmitX87Fast(X87Sim& sim);
+   bool EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_fail);
+ 
+@@ -633,6 +653,7 @@ class InsnEmitter {
    void EmitString64(int n, StringKind kind, ZydisRegister seg);
    void EmitX87();
    void EmitSse();
@@ -10670,7 +11987,54 @@ index 386100c..a7ca8c7 100644
    void EmitAvx();
    // ---- AVX: VEX operands by 128-bit half (h = 0: c.xmm, 1: c.ymm_hi) ----
    static int VecIndex(ZydisRegister r) {
-@@ -1265,7 +1275,7 @@ bool InsnEmitter::EmitX87Fast(X87Sim& sim) {
+@@ -1123,7 +1144,7 @@ void InsnEmitter::EmitX87() {
+ }
+ 
+ bool InsnEmitter::EmitInRun(X87Sim& sim) {
+-  if (!IsX87(d_)) {
++  if (!IsX87(d_) || Folded()) {
+     Emit();
+     return true;
+   }
+@@ -1133,7 +1154,7 @@ bool InsnEmitter::EmitInRun(X87Sim& sim) {
+ 
+ bool InsnEmitter::EmitInRunDouble(X87Sim& sim, const std::string& fail, bool* can_fail) {
+   *can_fail = false;
+-  if (!IsX87(d_)) {
++  if (!IsX87(d_) || Folded()) {
+     Emit();
+     return true;
+   }
+@@ -1141,6 +1162,28 @@ bool InsnEmitter::EmitInRunDouble(X87Sim& sim, const std::string& fail, bool* ca
+   return EmitX87Double(sim, fail, can_fail);
+ }
+ 
++// A folded FILD m64 / FISTP m64 pair (FindFildCopies) is an 8-byte copy: the
++// FILD emits nothing, the FISTP reads the FILD's operand and writes its own.
++void InsnEmitter::EmitFildCopy() {
++  auto st = f_.fild_copy_store.find(in_.va);
++  if (st == f_.fild_copy_store.end()) {
++    L("// FILD m64, folded into the FISTP m64 that stores it: an 8-byte copy");
++    return;
++  }
++  std::string src_addr;
++  InsnEmitter src(p_, f_, f_.insns.at(st->second), &src_addr, &refs_, &stats_);
++  if (!src.PrepareMem() || !PrepareMem_Check()) return Unimpl();
++  L("uint64_t v;");
++  L("{");
++  out_ += src_addr;
++  L(Fmt("v = %s;", src.RdMem(src.MemIndex(), 8).c_str()));
++  L("}");
++  L("{");
++  PrepareMem();
++  L(Fmt("::recomp::lift::Wr<uint64_t>(B, m%d, v);", MemIndex()));
++  L("}");
++}
++
+ // Fast forms: the same operations as EmitX87 on the run's locals, through
+ // the value-level recomp::x87::run functions. C1 and C3/C2/C0 follow the
+ // State-based operations (see x87.h): loads, register copies, fxch, fchs
+@@ -1265,7 +1308,7 @@ bool InsnEmitter::EmitX87Fast(X87Sim& sim) {
        int b = Bytes(mem);
        if (b != 2 && b != 4 && b != 8) return false;
        std::string x = sim.Read(0);
@@ -10679,7 +12043,7 @@ index 386100c..a7ca8c7 100644
        L(Fmt("::recomp::lift::Wr<uint%d_t>(B, m%d, uint%d_t(r.bits));", b * 8, mem, b * 8));
        stored();
        if (m == ZYDIS_MNEMONIC_FISTP) sim.Pop();
-@@ -1478,7 +1488,7 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
+@@ -1478,7 +1521,7 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
        int b = Bytes(mem);
        if (b != 2 && b != 4 && b != 8) return false;
        std::string x = sim.Read(0);
@@ -10688,7 +12052,7 @@ index 386100c..a7ca8c7 100644
        L(Fmt("::recomp::lift::Wr<uint%d_t>(B, m%d, uint%d_t(r.bits));", b * 8, mem, b * 8));
        L(Fmt("rfl |= %s::Flags(r);", R));
        c1(Fmt("%s::Up(r)", R));
-@@ -1551,6 +1561,95 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
+@@ -1551,6 +1594,95 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
    }
  }
  
@@ -10784,7 +12148,15 @@ index 386100c..a7ca8c7 100644
  void InsnEmitter::EmitSse() {
    using namespace std::string_literals;
    const auto m = d_.mnemonic;
-@@ -3221,6 +3320,7 @@ void InsnEmitter::Emit() {
+@@ -3209,6 +3341,7 @@ void InsnEmitter::Emit() {
+       (X64() && (m == ZYDIS_MNEMONIC_CMPXCHG16B || m == ZYDIS_MNEMONIC_FXSAVE64 ||
+                  m == ZYDIS_MNEMONIC_FXRSTOR64)))
+     return EmitWideMem();
++  if (Folded()) return EmitFildCopy();
+   if (IsX87(d_)) {
+     if (!PrepareMem()) return Unimpl();
+     return EmitX87();
+@@ -3221,6 +3354,7 @@ void InsnEmitter::Emit() {
      for (int i = 0; i < Nvis(); i++)
        if (IsReg(i) && VecIndex(Op(i).reg.value) >= 0) vex_vec = true;
    if (d_.meta.isa_set == ZYDIS_ISA_SET_AVX || vex_vec) return EmitAvx();
@@ -10792,3 +12164,136 @@ index 386100c..a7ca8c7 100644
    if (IsSse(d_)) return EmitSse();
    if (d_.meta.category == ZYDIS_CATEGORY_STRINGOP) return EmitString();
  
+@@ -3669,6 +3803,7 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+       labels.insert(it->second.next());
+   }
+ 
++  FindFildCopies(f, labels);
+   auto runs = FindX87Runs(f, labels);
+   const std::set<uint64_t> poll = FindPollLoops(f);
+ 
+@@ -3808,12 +3943,77 @@ static bool RunNeutral(const Insn& in) {
+   }
+ }
+ 
++// FILD m64 followed (with only register-only integer instructions between,
++// none writing a register the FILD's address uses, no label, no x87
++// instruction) by FISTP m64 copies 8 bytes exactly: every int64 is exact in
++// the 64-bit significand, nothing is rounded, no exception is possible. MSVC
++// copies 8-byte structs this way, and the data (vertex pairs, packed
++// floats) is mostly beyond 2^53, which the double runs cannot hold. Such a
++// pair is emitted as a plain load and store (at the FISTP's place, which
++// moves the read past the instructions between: they write no memory and none
++// of the address registers). Left unset: C1 (cleared by both instructions)
++// and the dead register slot's contents.
++void Emitter::FindFildCopies(const Function& f, const std::set<uint64_t>& labels) const {
++  f.fild_copy_store.clear();
++  f.fild_copy_load.clear();
++  const ZydisMachineMode mode =
++      p_.x64 ? ZYDIS_MACHINE_MODE_LONG_64 : ZYDIS_MACHINE_MODE_LEGACY_32;
++  auto big = [mode](ZydisRegister r) { return ZydisRegisterGetLargestEnclosing(mode, r); };
++  auto mem64 = [](const Insn& in, ZydisMnemonic m) {
++    return in.ok && in.d.mnemonic == m && in.d.operand_count_visible == 1 &&
++           in.ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && in.ops[0].size == 64 &&
++           in.ops[0].mem.segment != ZYDIS_REGISTER_GS;
++  };
++  for (auto it = f.insns.begin(); it != f.insns.end(); ++it) {
++    const Insn& fild = it->second;
++    if (!mem64(fild, ZYDIS_MNEMONIC_FILD) || f.fild_copy_load.count(fild.va)) continue;
++    std::set<ZydisRegister> addr;
++    const auto& mo = fild.ops[0].mem;
++    if (mo.base != ZYDIS_REGISTER_NONE) addr.insert(big(mo.base));
++    if (mo.index != ZYDIS_REGISTER_NONE) addr.insert(big(mo.index));
++    auto j = std::next(it);
++    for (int n = 0; n < 12 && j != f.insns.end(); ++n, ++j) {
++      const Insn& in = j->second;
++      if (!in.ok || in.va != std::prev(j)->second.next() || labels.count(in.va) ||
++          p_.Splits(in.va))
++        break;
++      if (mem64(in, ZYDIS_MNEMONIC_FISTP)) {
++        f.fild_copy_load.insert(fild.va);
++        f.fild_copy_store[in.va] = fild.va;
++        break;
++      }
++      if (IsX87(in.d)) break;
++      // Register-only integer instructions.
++      bool cmp = false;
++      switch (in.d.mnemonic) {
++        case ZYDIS_MNEMONIC_CMP: case ZYDIS_MNEMONIC_TEST: cmp = true; break;
++        case ZYDIS_MNEMONIC_MOV: case ZYDIS_MNEMONIC_MOVZX: case ZYDIS_MNEMONIC_MOVSX:
++        case ZYDIS_MNEMONIC_LEA: case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_SUB:
++        case ZYDIS_MNEMONIC_INC: case ZYDIS_MNEMONIC_DEC: case ZYDIS_MNEMONIC_XOR:
++        case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR: case ZYDIS_MNEMONIC_NOT:
++        case ZYDIS_MNEMONIC_NEG: case ZYDIS_MNEMONIC_SHL: case ZYDIS_MNEMONIC_SHR:
++        case ZYDIS_MNEMONIC_SAR: case ZYDIS_MNEMONIC_NOP:
++          break;
++        default:
++          n = 99;
++      }
++      if (n == 99) break;
++      if (in.d.mnemonic == ZYDIS_MNEMONIC_NOP) continue;
++      if (in.d.operand_count_visible < 1) break;
++      if (cmp) continue;
++      if (in.ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) break;  // writes memory
++      if (addr.count(big(in.ops[0].reg.value))) break;
++    }
++  }
++}
++
+ std::map<uint64_t, uint64_t> Emitter::FindX87Runs(const Function& f,
+                                                   const std::set<uint64_t>& labels) const {
+   std::map<uint64_t, uint64_t> runs;  // first -> last instruction
+   for (auto it = f.insns.begin(); it != f.insns.end(); ++it) {
+     const Insn& first = it->second;
+     if (!first.ok || first.d.meta.category != ZYDIS_CATEGORY_X87_ALU) continue;
++    if (f.fild_copy_load.count(first.va) || f.fild_copy_store.count(first.va)) continue;
+     X87Sim sim;
+     std::string scratch;
+     std::set<uint64_t> refs;
+@@ -3825,7 +4025,7 @@ std::map<uint64_t, uint64_t> Emitter::FindX87Runs(const Function& f,
+       if (!in.ok || (j != it && labels.count(in.va))) break;
+       uint64_t t;
+       if (Classify(p_, f, in, &t) != Flow::Fall) break;
+-      if (IsX87(in.d)) {
++      if (IsX87(in.d) && !f.fild_copy_load.count(in.va) && !f.fild_copy_store.count(in.va)) {
+         X87Sim trial = sim;
+         if (!InsnEmitter(p_, f, in, &scratch, &refs, &st).EmitInRun(trial)) break;
+         sim = trial;
+@@ -3863,7 +4063,8 @@ void Emitter::EmitX87Run(const Function& f, std::map<uint64_t, Insn>::const_iter
+   std::vector<uint64_t> resume;
+   bool doubles = false;
+   for (auto j = first; j != end; ++j)
+-    if (IsX87(j->second.d) && (X87OpName(j->second.d.mnemonic) ||
++    if (IsX87(j->second.d) && !f.fild_copy_load.count(j->first) &&
++        !f.fild_copy_store.count(j->first) && (X87OpName(j->second.d.mnemonic) ||
+                                j->second.d.mnemonic == ZYDIS_MNEMONIC_FSQRT))
+       doubles = true;
+   for (auto j = first; doubles && j != end; ++j) {
+diff --git a/tools/lifter_x86/emit.h b/tools/lifter_x86/emit.h
+index 3b08500..461f0f0 100644
+--- a/tools/lifter_x86/emit.h
++++ b/tools/lifter_x86/emit.h
+@@ -32,6 +32,7 @@ class Emitter {
+   std::map<uint64_t, uint64_t> FindX87Runs(const Function& f,
+                                            const std::set<uint64_t>& labels) const;
+   std::set<uint64_t> FindPollLoops(const Function& f) const;
++  void FindFildCopies(const Function& f, const std::set<uint64_t>& labels) const;
+   void EmitX87Run(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
+                   std::map<uint64_t, Insn>::const_iterator last, std::string* out,
+                   std::set<uint64_t>* refs, EmitStats* stats) const;
+diff --git a/tools/lifter_x86/function.h b/tools/lifter_x86/function.h
+index b9937e0..20a64e7 100644
+--- a/tools/lifter_x86/function.h
++++ b/tools/lifter_x86/function.h
+@@ -45,6 +45,11 @@ struct Function {
+   std::set<uint64_t> setjmp_returns;    // return addresses of setjmp calls:
+                                         // entries longjmp resumes at
+   std::vector<std::string> warnings;
++  // FILD m64 / FISTP m64 pairs that only copy 8 bytes (Emitter::FindFildCopies):
++  // fistp address -> fild address, and the fild addresses. Both
++  // instructions are emitted as plain integer code. Filled in by the emitter.
++  mutable std::map<uint64_t, uint64_t> fild_copy_store;
++  mutable std::set<uint64_t> fild_copy_load;
+ };
+ 
+ class Decoder {

@@ -103,7 +103,7 @@ def launch_once(exe, env_extra, secs, input_script=None):
     td = tempfile.mkdtemp(prefix="ei_app_")
     try:
         env = {k: v for k, v in os.environ.items() if not k.startswith("EVILISLANDS_")}
-        env.update(XDG_DATA_HOME=os.path.join(td, "data"), EVILISLANDS_BACKGROUND="1")
+        env.update(XDG_DATA_HOME=os.path.join(td, "data"), EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off")
         data = os.path.join(td, "data", "evilislands")
         env.update(env_extra(td, data) if callable(env_extra) else env_extra)
         if input_script:

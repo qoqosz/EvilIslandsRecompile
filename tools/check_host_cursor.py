@@ -30,7 +30,7 @@ def run(td, name, host_cursor):
     with open(inp, "w") as f:
         f.write("3.0 pointer 250 30\n")
     env = dict(os.environ, XDG_DATA_HOME=os.path.join(out, "data"),
-               EVILISLANDS_BACKGROUND="1", EVILISLANDS_SHOT_EVERY="30",
+               EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_SHOT_EVERY="30",
                EVILISLANDS_SHOT_FROM="1", EVILISLANDS_SHOT_DIR=out,
                EVILISLANDS_TEST_INPUT=inp, EVILISLANDS_HOST_CURSOR=host_cursor,
                EVILISLANDS_HOST_CURSOR_LOG="1", EVILISLANDS_HOST_CURSOR_DUMP=out)

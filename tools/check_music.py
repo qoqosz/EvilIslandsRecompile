@@ -101,7 +101,7 @@ def main():
     try:
         dump = os.path.join(td, "out.raw")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_AUDIO_DUMP=dump)
+                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_AUDIO_DUMP=dump)
         p = subprocess.Popen([os.path.join(BUILD, "evilislands"),
                               os.path.join(ROOT, "original")],
                              cwd=BUILD, env=env, stdout=subprocess.DEVNULL,

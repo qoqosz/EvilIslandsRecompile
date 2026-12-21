@@ -71,7 +71,10 @@ struct Region {
 // Runs a replaced function: `native` (which may hand work to `lifted`
 // itself), or only `lifted` when the native code is off or the x87 is not
 // in the mode the native code assumes; under EVILISLANDS_TL_CHECK both, as
-// above. `writes` lists what the call may write (checked mode only).
-void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites);
+// above. `writes` lists what the call may write (checked mode only). `cw` is
+// the x87 control word the native code assumes (the game's own code, not the
+// DLL's, runs with 0x0E7F: PC=53, RC=chop).
+void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites,
+         uint16_t cw = 0x027F);
 
 }  // namespace recomp::tl

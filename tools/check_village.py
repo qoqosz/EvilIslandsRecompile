@@ -76,7 +76,9 @@ def main():
     td = tempfile.mkdtemp(prefix="ei_village_")
     proc = None
     try:
-        shutil.copytree(DATA, os.path.join(td, "data", "evilislands"))
+        # Not the merged HD textures (800 MB).
+        shutil.copytree(DATA, os.path.join(td, "data", "evilislands"), symlinks=True,
+                        ignore=shutil.ignore_patterns("hd"))
         saveq = os.path.join(td, "data", "evilislands", "install", "saves", "saveq")
         shutil.rmtree(saveq, ignore_errors=True)
         shutil.copytree(FROZEN, saveq)
@@ -97,8 +99,8 @@ def main():
         with open(inp, "w") as f:
             f.write("\n".join(ROUTE) + "\n")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_VSYNC="1",
-                   EVILISLANDS_RESOLUTION="1280x800",
+                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_VSYNC="1",
+                   EVILISLANDS_RESOLUTION="1280x800", EVILISLANDS_HD_TEXTURES="off",
                    EVILISLANDS_SHOT_DIR=shots, EVILISLANDS_TEST_INPUT=inp)
         if os.environ.get("EI_VILLAGE_FOREGROUND"):   # real window, not background
             env.pop("EVILISLANDS_BACKGROUND")

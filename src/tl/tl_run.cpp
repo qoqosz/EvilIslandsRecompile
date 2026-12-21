@@ -14,11 +14,12 @@
 namespace {
 const recomp::DeclareSettings kSettings{
     {"TL_NATIVE", "performance", "0 | 1",
-     "0: the game's own (lifted) 3D transform and lighting code instead of the native "
-     "replacements (slower; for comparison)."},
+     "0: the game's own (lifted) code instead of the native replacements of the 3D transform "
+     "and lighting (src/tl) and of the frustum test and matrix helpers (src/fp) (slower; for "
+     "comparison)."},
     {"TL_CHECK", "debug", "0 | 1",
-     "1: runs both the native transform and lighting code and the lifted one, and reports "
-     "where they differ."},
+     "1: runs both the native code (src/tl, src/fp) and the lifted code it replaces, and "
+     "reports where they differ."},
 };
 }  // namespace
 
@@ -71,9 +72,9 @@ void Report(const char* name, uint64_t call, const char* what, uint32_t at, uint
 
 void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes,
              int nwrites) {
+  Stats& st = AllStats()[name];  // made before PrintStats is registered: destroyed after it runs
   static bool registered = (std::atexit(PrintStats), true);
   (void)registered;
-  Stats& st = AllStats()[name];
   const uint64_t call = st.calls++;
   if ((call & (call - 1)) == 0 && call >= 1024)  // progress: at 1024, 2048, 4096, ...
     std::fprintf(stderr, "tl check: %s: %" PRIu64 " calls, %" PRIu64 " mismatches so far\n", name,
@@ -121,11 +122,12 @@ void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* write
 
 }  // namespace
 
-void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites) {
+void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites,
+         uint16_t cw) {
   static const bool on = EnvFlag("TL_NATIVE", true);
   static const bool check = EnvFlag("TL_CHECK", false);
   // The guest's own mode (tl.h); anything else is the lifted body's.
-  if (!on || c.fpu.cw != 0x027F) return lifted(c);
+  if (!on || c.fpu.cw != cw) return lifted(c);
   if (check) return Checked(c, name, native, lifted, writes, nwrites);
   native(c);
 }

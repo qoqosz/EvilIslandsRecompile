@@ -35,7 +35,7 @@ start)
   mkdir -p "$D/shots"
   if [ -n "${2:-}" ]; then cp "$2" "$IN"; else : > "$IN"; fi
   cd "$BUILD" || exit 1
-  EVILISLANDS_BACKGROUND=1 EVILISLANDS_TEST_INPUT="$IN" EVILISLANDS_TEST_INPUT_FOLLOW=1 \
+  EVILISLANDS_BACKGROUND=1 EVILISLANDS_STARTUP_LOGOS=off EVILISLANDS_TEST_INPUT="$IN" EVILISLANDS_TEST_INPUT_FOLLOW=1 \
     EVILISLANDS_SHOT_DIR="$D/shots" nohup ./evilislands "$ROOT/original" > "$D/log.txt" 2>&1 &
   echo $! > "$PIDF"
   python3 -c 'import time; print(time.time())' > "$D/t0"

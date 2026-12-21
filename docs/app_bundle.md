@@ -34,14 +34,10 @@ never copied into the bundle.
 
 ### Icon
 
-The icon is `resources/icon.png` (1024x1024, transparent, the tile on
-macOS's 824 px grid). It is made from the artwork `resources/icon.jpeg` (a
-tile with a shadow on white) by `tools/make_icon.py`, which finds the tile,
-scales it to the grid, cuts the rounded-square mask and adds the shadow:
-
-```sh
-.venv/bin/python tools/make_icon.py   # resources/icon.jpeg -> resources/icon.png
-```
+The icon is `resources/icon.png` (1024x1024, a cut-out dragon on
+transparency), used as it is. For artwork that is a tile on white instead,
+`tools/make_icon.py <artwork> <out.png>` cuts the tile out and puts it on
+macOS's icon grid.
 
 Without `resources/icon.png` the icon comes from the user's own `game.exe`;
 `-DEI_ICON=<png or exe>` picks another. With neither the bundle gets no icon

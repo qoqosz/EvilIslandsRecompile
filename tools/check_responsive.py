@@ -26,7 +26,7 @@ def main():
     try:
         os.makedirs(os.path.join(td, "data"))
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_PUMP_LOG="1",
+                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_PUMP_LOG="1",
                    EVILISLANDS_TEST_INPUT=os.path.join(ROOT, "tests", "input", "tutorial_move.txt"))
         log = os.path.join(td, "log.txt")
         with open(log, "w") as f:

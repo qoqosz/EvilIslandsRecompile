@@ -24,7 +24,7 @@ target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
 
 # Native replacements of the software T&L (src/tl/tl.h): exact only without
 # FMA contraction or fast-math.
-set(EI_TL_SOURCES src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
+set(EI_TL_SOURCES src/terrain_shadow.cpp src/fp/fp_frustum.cpp src/fp/fp_matrix.cpp src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
 set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOMP_X87_FP_FLAGS}")
 
 # The commit the build was configured from (crash reports print it; "-dirty"
@@ -50,7 +50,7 @@ endif()
 # The version reaches code through a generated header (build dir only).
 configure_file(src/ei_version.h.in "${CMAKE_CURRENT_BINARY_DIR}/ei_gen/ei_version.h" @ONLY)
 
-add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp src/ei_cursor.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
+add_executable(evilislands src/main.cpp src/game_dir.cpp src/version_patch.cpp src/hd_textures.cpp src/skill_reset.cpp src/movies.cpp src/shadow_cache.cpp src/ei_cursor.cpp ${EI_TL_SOURCES} $<TARGET_OBJECTS:ei_lifted>)
 target_include_directories(evilislands PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src "${CMAKE_CURRENT_BINARY_DIR}/ei_gen")
 target_compile_definitions(evilislands PRIVATE EI_GAME_DIR="${CMAKE_CURRENT_SOURCE_DIR}/original"
                            EI_ANALYSIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/analysis/symbols")
@@ -58,7 +58,7 @@ target_link_libraries(evilislands PRIVATE recomp_win32 recomp_mss32 recomp_bink 
 
 # `cmake --build --preset app` (build/release) builds "Evil Islands.app" in the build
 # dir: self-contained (dylibs in Contents/Frameworks), ad-hoc signed, the
-# icon resources/icon.png (made by tools/make_icon.py), else the one in the
+# icon resources/icon.png, else the one in the
 # user's own game.exe (see docs/app_bundle.md).
 if(APPLE)
   set(EI_ICON "" CACHE FILEPATH

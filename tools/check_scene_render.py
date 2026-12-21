@@ -58,7 +58,7 @@ def run_game(td, input_lines, timeout, shot_every=30):
     with open(inp, "w") as f:
         f.write("\n".join(input_lines) + "\n")
     env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-               EVILISLANDS_BACKGROUND="1", EVILISLANDS_VSYNC="1",
+               EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_VSYNC="1",
                EVILISLANDS_SHOT_EVERY=str(shot_every), EVILISLANDS_SHOT_FROM="1",
                EVILISLANDS_SHOT_DIR=shots, EVILISLANDS_TEST_INPUT=inp)
     try:
@@ -79,6 +79,7 @@ def main():
         flow = run_game(td, [
             "2.0 pointer 205 97", "2.2 click left 0.6",
             "3.5 pointer 150 215", "3.7 click left 0.6",
+            "4.8 key Escape 0.1",     # skip the intro movie
             "10.0 pointer 199 238", "10.2 click left 0.6",
         ], timeout=16)
         if not flow:

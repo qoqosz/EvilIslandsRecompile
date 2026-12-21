@@ -21,9 +21,9 @@ BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
 # are window points (guest pixels / 2 on a Retina host, so scripts are per mode).
 MODES = {
     "800x600": (["2.0 pointer 205 97", "2.2 click left 0.6",
-                 "3.5 pointer 150 215", "3.7 click left 0.6"], (190, 640), (90, 420)),
+                 "3.5 pointer 150 215", "3.7 click left 0.6", "4.8 key Escape 0.1"], (190, 640), (90, 420)),
     "1280x800": (["2.0 pointer 340 132", "2.2 click left 0.6",
-                  "3.5 pointer 240 293", "3.7 click left 0.6"], (272, 1000), (120, 590)),
+                  "3.5 pointer 240 293", "3.7 click left 0.6", "4.8 key Escape 0.1"], (272, 1000), (120, 590)),
 }
 
 
@@ -66,7 +66,7 @@ def run(res, script, td):
     with open(inp, "w") as f:
         f.write("\n".join(script) + "\n")
     env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-               EVILISLANDS_BACKGROUND="1", EVILISLANDS_VSYNC="1",
+               EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_VSYNC="1",
                EVILISLANDS_RESOLUTION=res, EVILISLANDS_SHOT_EVERY="30",
                EVILISLANDS_SHOT_FROM="1", EVILISLANDS_SHOT_DIR=shots,
                EVILISLANDS_TEST_INPUT=inp)

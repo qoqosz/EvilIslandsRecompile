@@ -118,6 +118,10 @@ const char* kTitle = "Evil Islands";
 
 }  // namespace
 
+void ShowStartError(const std::string& msg) {
+  Box(SDL_MESSAGEBOX_ERROR, "Evil Islands cannot start", msg);
+}
+
 std::string DataRoot() {
   const char* xdg = std::getenv("XDG_DATA_HOME");
   const char* home = std::getenv("HOME");

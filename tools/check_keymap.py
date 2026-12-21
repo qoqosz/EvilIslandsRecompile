@@ -49,7 +49,7 @@ def main():
         data = os.path.join(td, "data")
         shots = os.path.join(td, "shots")
         os.mkdir(shots)
-        env = dict(os.environ, XDG_DATA_HOME=data, EVILISLANDS_BACKGROUND="1",
+        env = dict(os.environ, XDG_DATA_HOME=data, EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off",
                    EVILISLANDS_SHOT_DIR=shots, EVILISLANDS_TEST_INPUT=script)
         try:
             r = subprocess.run([os.path.join(BUILD, "evilislands"),

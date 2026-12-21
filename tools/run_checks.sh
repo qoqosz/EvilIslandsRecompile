@@ -27,6 +27,7 @@ run() {
   "$@" || { echo "FAILED: $*"; fail=1; }
 }
 run "$PY" tools/test_mmx.py
+run "$PY" tools/test_fild_copy.py
 run python3 tools/test_ei_cursor.py
 run python3 tools/check_hle.py
 run python3 tools/check_unimplemented.py
@@ -37,7 +38,9 @@ if [ "$GAME" = 1 ]; then
   for c in check_exit check_music check_cursor check_gdi_text check_scene_render \
            check_hero_move check_spells_save check_camera_volume \
            check_text_descenders check_keymap check_host_cursor check_responsive \
-           check_version check_save_name; do
+           check_version check_save_name check_hd_textures \
+           check_skill_reset check_shadows check_antialias \
+           check_color32 check_fp_native check_options check_movies; do
     run "$PY" "tools/$c.py"
   done
 fi

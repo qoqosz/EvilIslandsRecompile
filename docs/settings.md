@@ -46,9 +46,11 @@ where it comes from (environment, file or default), then exits.
 
 The file itself is the full reference. Sections:
 
-- **game**: `game_dir` (the original game's folder).
-- **display**: `resolution`, `fullscreen` (window, desktop, exclusive),
-  `window_scale`, `max_fps`, `pacing` (display or timer, see below),
+- **game**: `game_dir` (the original game's folder), `startup_logos` (`off`
+  leaves out the two company logos at startup; the game's other movies always
+  play, and Esc skips the one playing).
+- **display**: `resolution`, `hd_textures` (see below), `fullscreen`
+  (window, desktop, exclusive), `window_scale`, `max_fps`, `pacing` (display or timer, see below),
   `vsync`, `host_cursor`, `gfx`.
 - **performance**: `tl_native`, `x87_runs`, `x87_double` (switches to
   compare the fast paths with the exact code; leave them unset).
@@ -56,6 +58,40 @@ The file itself is the full reference. Sections:
   `tl_check`, ...).
 - **test**: hooks for automated runs (`background`, `test_input`,
   `shot_dir`, ...).
+
+## HD textures
+
+Off by default, the game can use the fan-made
+[HD Lands](https://hd-lands.gipat.ru/) 1.4.0 texture pack. Nothing of it ships with this project: download it and copy
+two of its files into a folder named `hd` in the game folder, next to
+`res`:
+
+```
+original/
+  res/            the game's own files, never changed
+  hd/
+    textures.res      the landscape
+    objtextures.res   trees, objects, minimaps, combat icons
+```
+
+`hd_textures` then chooses, at the next start:
+
+- `off` (the default): the game's own textures;
+- `terrain`: only the landscape, with the game's own objects and UI;
+- `on`: both files. This is more than a sharper original: trees, icons,
+  the world map and the minimaps are redrawn.
+
+Without the files the game uses its own textures. The pack's other files
+(`texts.res`, `outro.res`, `config.reg`) are not used, as they would replace
+texts with Russian ones, nor is its `escmenu00labels.mmp`: the Esc menu's
+labels are a picture, Russian in the pack.
+
+The first start with the pack merges it with the game's `textures.res`
+into `hd/textures.res` (about 820 MB) in the data dir, and links it as
+`install/res/textures.res`, which the game reads instead of its own. It is
+made again only when the pack, the game's file or the choice between `on`
+and `terrain` changes; with `off` it stays, unused, and can be deleted.
+A damaged pack or a full disk stops the start with a message. Code: `src/hd_textures.cpp`; check: `tools/check_hd_textures.py`.
 
 ## Frame pacing
 

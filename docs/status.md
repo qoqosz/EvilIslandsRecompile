@@ -330,14 +330,20 @@
   moved onto it. Tests: SwARc `settings` (precedence, syntax, template),
   `tools/check_settings.py` in run_checks (every read setting declared,
   no stray getenv, check scripts use real names). docs/settings.md.
-- App icon and disk image. `resources/icon.png` (1024x1024, transparent,
-  tile on macOS's 824 px grid) is made from the artwork
-  `resources/icon.jpeg` by `tools/make_icon.py` (finds the tile, scales
-  it, squircle mask inside the art's corners, soft shadow); the bundle
-  uses it before the icon in game.exe (`-DEI_ICON=` overrides).
+- App icon and disk image. `resources/icon.png` (1024x1024, a cut-out
+  dragon on transparency, used as it is); the bundle uses it before the icon in game.exe (`-DEI_ICON=` overrides).
   `cmake --build --preset dmg` packs the app with an Applications link
   (`cmake/make_dmg.py`), then verifies, mounts and checks the signature.
   docs/app_bundle.md.
+- Full-screen movies: the two startup logos, the new game's intro and the
+  story movies. The game plays them only when its `Video` option is not 0,
+  which starter.exe (not run here) sets: `src/movies.cpp` makes 0 into 2 (as
+  wide as the screen) at startup. `startup_logos = off` leaves out the logos
+  only; Esc (or Space) skips the movie playing. SwARc: `BinkDoFrame` sets
+  LastFrameNum to the frame it did (it stayed one short, so the player
+  never ended); `GameConfig::place_blit` lets the game fit the 4:3 logo to a
+  wide screen's height (DirectDraw fails a blit that leaves the surface, so
+  only its sound played). Tests: SwARc `bink`, `tools/check_movies.py`.
 - Polish letters in typed text (save names). The game's UI takes only
   WM_CHAR (0x457970 -> 0x5F7B40; WM_SYSCHAR goes to DefWindowProc), and
   TranslateMessage made WM_CHAR from a US-layout table, so Option+A
@@ -349,8 +355,106 @@
   gained `text <utf8>` ('_' for a space). Tests: SwARc `win32_text`
   (Windows-1250 round trip, Polish letters), `tools/check_save_name.py`
   (types "zażółć ĘŚĄ Łńx", finds it in info.sav as Windows-1250).
+- DXT textures. `PixelFormatFromFormat` (SwARc ddraw.cpp) built the FOURCC
+  from the wrong byte, so EnumTextureFormats offered "EXT0".."IXT0" and the
+  game, finding no DXT1/DXT3, unpacked every compressed texture to 16 bits
+  (its fallback by the masks in the .mmp header). Fixed; the game's own
+  textures now load compressed. SwARc test: `ddraw_format`.
+- Mipmapping. `IDirect3DDevice7::Load` (SwARc ddraw.cpp) copied only a
+  texture's top level, so with the game's `Mipmapping` = 1 distant terrain
+  was black, the hero and sparks magenta. It now copies every level both
+  textures have, the rectangle halved per level. SwARc test: `ddraw_load`.
+- The game's graphics options of starter.exe (not run here) are in the
+  registry file, `<data dir>/registry.txt` (little-endian hex; edit it with
+  the game closed). Checked by screenshot: `texturequality` is the number of
+  top mip levels skipped (0 = full size), `mipmapping` 1, `filtering` 0
+  point / 1 bilinear / 2 trilinear (needs mipmapping), `shadowquality` 0 no
+  shadows at all / 1 hard / 2 soft edges. Shadows are drawn by the game in
+  software; all of them on cost half the frame rate until the next item.
+- Shadow speed. At the village gate, 1280x800, all shadows on, soft edges:
+  29 -> 60 fps (uncapped, the median frame 29.0 -> 12.8 ms). The game redrew
+  some 58 shadows a frame, all but the walking units' unchanged: it keeps a
+  static object's shadow for 10 s, but not near a flickering light or with
+  one non-static part. `src/shadow_cache.cpp` wraps the shadow function
+  (0x51CE60, `replace` in game.manifest) and redraws one only when the
+  object, its parts or the light's direction (by 0.1-0.2 degrees) changed;
+  `EVILISLANDS_SHADOW_CACHE=0` is the game's own way. Test:
+  `tools/check_shadows.py`. Also: SwARc uploads a texture from its first use
+  on (the shadows' staging texture was uploaded, and the render pass split,
+  for every shadow; tests `ddraw_load`, `ddraw_format`), and while the host
+  cursor is shown the game's cursor routine (0x5E54A0, `src/ei_cursor.cpp`)
+  no longer reads the frame back, which waited for the GPU every frame.
+  Measured in that one scene only.
+- All graphics options on at once (soft shadows, full textures, trilinear,
+  32-bit colour, antialiasing, the lighting options, lod 120/120), village
+  gate, 1280x800: 60 fps, 10.8-11.7 ms main-thread CPU a frame (9.7-10.5
+  without the last four). At 2560x1600: 14.4-14.7 ms, 68-69 fps uncapped
+  (12.8 ms, 77 fps without). Measured in that one scene.
+- 32-bit colour (`videocolordepthinbits` = 32). The character portrait and the
+  message panel came out black: a colour key was compared with the whole
+  X8R8G8B8 pixel, whose unused byte the game leaves at 0xFF. It is now
+  compared by colour channels only (`gfx::KeyMask`, test `ddraw_format`); the
+  host cursor reads the game's 32-bit strip and mask too. The loading screens
+  and videos came out purple and half as wide: BinkDDSurfaceType always
+  answered 565; it now asks the surface. They are drawn straight to the
+  primary, which screenshots missed: SHOT_EVERY also saves those images, as
+  front_NNNNN.bmp. Looked at in 32 bits: menu, options, loading, the
+  village's panels, Esc menu, global map, equipment, skills. The depth buffer
+  follows the colour depth (16: D16, 32: D24X8) in the game's own code
+  (0x4E6CC2); `videozbufferdepthinbits` does nothing. Test:
+  `tools/check_color32.py`.
+- Antialiasing (`antialiasing` = 2): D3D7's ANTIALIAS render state draws the
+  back buffer multisampled (4x, else 2x), resolved at the end of every pass
+  (SwARc gpu_device.cpp). Cut-out leaves are not smoothed (their edges are in
+  the texture). The game clips the scene at the pixel centres of the first
+  column and row, so ff.vert moves such vertices out by half a pixel when
+  multisampling; without it the background shows as a line there. Tests:
+  `gfx_msaa`, `tools/check_antialias.py`.
+- Terrain detail: `lod1`/`lod2` are the distances of the finest and the middle
+  mesh; nothing is drawn beyond ~120, so 120/120 is the useful maximum.
+- FILD/FISTP m64 copies: MSVC copies 8-byte structs through the x87; the
+  lifter folds such a pair into a plain load and store
+  (`Emitter::FindFildCopies`). Test against Unicorn:
+  `tools/test_fild_copy.py`.
+- Native replacements in game.exe (`src/fp/`, `src/terrain_shadow.cpp`): the
+  frustum test 0x4F16A0, matrix helpers 0x4D9880, 0x4D9AA0, 0x4D9B80, the
+  self-shadow ray 0x6C92C0. `EVILISLANDS_TL_CHECK=1` compares them with the
+  lifted code; besides the game (`tools/check_fp_native.py`,
+  `tools/check_options.py`) the first four were run on 1.8 million random
+  inputs, 0 differences (one-off, not kept as a test).
+- What the other options do: `specular`, `heroshadow`, `othershadow` and
+  `enabledynamiclights` are read by nothing in game.exe.
+  `enableselfshadowing` lets hills shade the terrain, `floraspeciallight`
+  evens out the light on tree crowns, `enablebloodprintsrelight` relights
+  blood stains, `enablewaterwaves` moves the water. Not seen working: blood
+  relighting, self-shadowing at low sun (no visible difference by day).
+- Optional HD textures (HD Lands 1.4.0), off by default: `hd_textures` = on,
+  terrain or off; the pack's two files go into `original/hd/`.
+  `src/hd_textures.cpp` merges them with res/textures.res into the data dir
+  and links the result in the install overlay. The pack's terrain has no
+  fallback masks, so it needs the DXT fix. Its Esc menu labels (a Russian
+  picture) are left out. docs/settings.md; test: `tools/check_hd_textures.py`
+  (`--no-window` for all but the drawing).
+- Skill reset ("Resetuj umiejętności"), not in the original: a button on the
+  skills screen (the village shop's and the global map's) puts the shown hero
+  back to his starting skills and abilities and frees the experience spent
+  since. It is pending until V; X or leaving the screen undoes it. Works for
+  companions too; not on the network character screen. `src/skill_reset.cpp`
+  wraps the panel's draw (0x6261A0) and press (0x626920) functions
+  (`replace` in the new `game.manifest`, read for game.exe only) and uses the
+  game's own new-hero setup (0x513DA0) and undo (0x626FA0). Test:
+  `tools/check_skill_reset.py`; also looked at in the village shop, at
+  1280x800 and after a save and load. Not checked: casting, after a reset,
+  a spell the hero is no longer skilled enough to be given.
 
 ## Known issues
+- The credits (Autorzy) show no text, at 16 and 32 bits: the game uses a
+  RichEdit control (Riched20.dll), which is not provided.
+- Run the game checks one at a time: with several games open at once
+  check_spells_save and check_hero_move get too few screenshots and fail
+  (2026-12-19; both pass alone).
+- HD textures were looked at in the menu, the tutorial's start, the village
+  gate, the camp and the global map only.
 - 98 unimplemented instruction sites remain in lifted game.exe; all appear to
   be junk/data, but confirm none is reachable during real gameplay.
 - Benign trace at startup: `SuspendThread on a running thread is not supported`.

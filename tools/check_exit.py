@@ -30,7 +30,7 @@ def main():
             # Exit sign on the main menu signpost (window points, 400x300).
             f.write("10.0 pointer 205 211\n10.3 click left 0.2\n")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_TEST_INPUT=script,
+                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_TEST_INPUT=script,
                    EVILISLANDS_MAX_FPS="25", EVILISLANDS_FPS_REPORT="3")
         try:
             r = subprocess.run([os.path.join(BUILD, "evilislands"),

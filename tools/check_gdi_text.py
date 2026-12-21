@@ -58,7 +58,7 @@ def main():
         with open(inp, "w") as f:
             f.write("2.0 pointer 205 97\n2.2 click left 0.6\n")
         env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_VSYNC="1",
+                   EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_VSYNC="1",
                    EVILISLANDS_SHOT_EVERY="15", EVILISLANDS_SHOT_FROM="1",
                    EVILISLANDS_SHOT_DIR=shots, EVILISLANDS_TEST_INPUT=inp)
         try:
@@ -69,7 +69,7 @@ def main():
                            timeout=8, check=False)
         except subprocess.TimeoutExpired:
             pass
-        files = sorted(f for f in os.listdir(shots) if f.endswith(".bmp"))
+        files = sorted(f for f in os.listdir(shots) if f.startswith("frame_"))
         if not files:
             raise SystemExit("FAIL: no screenshots captured")
         title_box = (320, 175, 480, 210)   # "Poziom trudności"

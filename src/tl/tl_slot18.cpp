@@ -92,6 +92,10 @@ void Slot18(Ctx& c) {
     std::memcpy(g_guest_base + dst + 16 * i, out[i].p, 16);
     g_guest_base[codes + i] = out[i].code;
   }
+  // The status word keeps the condition codes of the last compare (W < Z of
+  // the last point; every other C bit is clear for finite values).
+  const float lw = out[n - 1].p[3], lz = out[n - 1].p[2];
+  c.fpu.sw = uint16_t((c.fpu.sw & ~0x4700u) | (lw < lz ? 0x100u : lw == lz ? 0x4000u : 0u));
   Return(c, all_and ? 2 : (all_or ? 1 : 0), 20);
 }
 

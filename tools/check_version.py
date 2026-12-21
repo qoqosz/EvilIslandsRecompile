@@ -64,7 +64,7 @@ def run_once(td, extra_env, secs=8):
     shutil.rmtree(shots, ignore_errors=True)
     os.mkdir(shots)
     env = dict(os.environ, XDG_DATA_HOME=os.path.join(td, "data"),
-               EVILISLANDS_BACKGROUND="1", EVILISLANDS_VSYNC="1",
+               EVILISLANDS_BACKGROUND="1", EVILISLANDS_STARTUP_LOGOS="off", EVILISLANDS_VSYNC="1",
                EVILISLANDS_SHOT_EVERY="30", EVILISLANDS_SHOT_FROM="1",
                EVILISLANDS_SHOT_DIR=shots, **extra_env)
     p = subprocess.Popen([os.path.join(BUILD, "evilislands"), os.path.join(ROOT, "original")],
@@ -75,7 +75,7 @@ def run_once(td, extra_env, secs=8):
     except subprocess.TimeoutExpired:
         p.kill()
         out, _ = p.communicate()
-    files = sorted(f for f in os.listdir(shots) if f.endswith(".bmp"))
+    files = sorted(f for f in os.listdir(shots) if f.startswith("frame_"))
     if not files:
         raise SystemExit("FAIL: no screenshots captured")
     return out, os.path.join(shots, files[-1])

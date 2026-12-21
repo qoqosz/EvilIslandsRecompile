@@ -9,6 +9,8 @@
 #include "ei_cursor.h"
 #include "ei_version.h"
 #include "game_dir.h"
+#include "hd_textures.h"
+#include "movies.h"
 #include "runtime/env.h"
 #include "runtime/log.h"
 #include "x86/hle.h"
@@ -157,6 +159,7 @@ int main(int argc, char** argv) {
   // follows the mouse at display rate and keeps moving while a level loads.
   game.host_cursor = ei::HostCursor;
   game.skip_blit = ei::SkipCursorBlit;
+  game.place_blit = ei::PlaceMovieBlit;
 
   for (const char* key : {"CD-ROM PATH", "RESOURCES PATH", "WORK PATH", "SUPPORT PATH"}) {
     std::string value = game.guest_dir + "\\";
@@ -175,6 +178,12 @@ int main(int argc, char** argv) {
   if (!ei::PatchMenuVersion(game_dir, &err)) {
     std::fprintf(stderr, "version patch failed: %s\n", err.c_str());
     return 3;
+  }
+  if (!ei::SetUpHdTextures(game_dir, &err)) {
+    ei::ShowStartError("HD textures: " + err +
+                       "\n\nTo play without them, set hd_textures = off in " + ei::DataDir() +
+                       "/evilislands.ini.");
+    return 4;
   }
   std::printf("starting Evil Islands %s from %s\n", EI_VERSION, game_dir.c_str());
   std::fflush(stdout);
