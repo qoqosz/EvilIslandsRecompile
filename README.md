@@ -16,8 +16,7 @@ A native Apple Silicon (arm64 macOS) recompilation of **Evil Islands**
 for the Mac: no Wine, no Rosetta, no emulator. Windows, DirectX 7, sound and
 video are reimplemented on SDL3, Metal, CoreText and FFmpeg.
 
-**Version 0.1**: early, but playable through the tutorial island, the first
-village and further into Gipath.
+**Version 0.1.**
 
 ## Screenshots
 
@@ -54,9 +53,15 @@ his way across three islands to find out who he is.
 ## Getting started
 
 You build the game yourself, on your own Mac, from your own copy of the
-**Polish retail release, version 1.06**; other releases do not work yet.
-**[INSTALLATION.md](INSTALLATION.md)** walks you through it step by step:
-the tools, which game files are needed, building, playing and updating.
+game. It has been tested only with the **Polish retail release, version
+1.06**; other releases and languages have not been tried.
+
+- **[INSTALLATION.md](INSTALLATION.md)** has the detailed, step-by-step
+  instructions: the tools, which game files are needed, building, playing,
+  settings and updating.
+- Using an AI coding agent? Point it at the bundled skill,
+  [.agents/skills/evil_islands_build/SKILL.md](.agents/skills/evil_islands_build/SKILL.md),
+  and it can do the setup, the build and the checks for you.
 
 A build contains no game assets, but it does contain the game's program
 code, translated from your copy. That code belongs to the game's rights
@@ -64,21 +69,9 @@ holders: keep your build to your own Macs and don't share it.
 
 ## What works
 
-- Start-up, intro and story videos, main menu, options, new game, saving
-  and loading.
-- The tutorial island and the first village: walking, combat, looting,
-  spells, dialogue with voice; later saves in Gipath load and play.
-- Any resolution the game offers (4:3 and widescreen), sharp on Retina, full
-  screen or windowed (Cmd+F), frames timed to the display (60 and 120 Hz).
-- Music, sound effects and speech; key remapping; the game's graphics
-  options, including soft shadows, 32-bit colour and antialiasing.
-- Additions: optional HD textures (the fan-made HD Lands pack), a skill
-  reset on the skills screen, a Mac app with its own icon, and crash
-  reports that explain themselves.
-
-Not yet: the rest of the campaign is untested, some screens (inventory,
-trade, character) need checking, the credits show no text, and multiplayer
-is not supported. Details: [docs/status.md](docs/status.md).
+From personal play-testing so far, the game is playable, with no blockers
+found. Multiplayer is not supported. Details and known issues:
+[docs/status.md](docs/status.md).
 
 ## How it works
 

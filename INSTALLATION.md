@@ -5,6 +5,13 @@ from your own copy of Evil Islands: the project ships no game files and no
 ready-made app. This guide takes you from a fresh Mac to the game running in
 about 30 to 45 minutes, most of it waiting for the computer.
 
+> [!WARNING]
+> **Tested only with the Polish retail release of the game, version 1.06**
+> (*Evil Islands: Klątwa Zagubionej Duszy*; its main menu says
+> "Wersja 1.06"). Other versions and other languages have not been tested
+> and are not expected to work: the recompilation is made for the exact
+> program file of this release, and Step 3 checks that you have it.
+
 Each step says **what it is for**, **what to do** and **how to tell it
 worked**. Commands go into the Terminal app; copy them one block at a time.
 
@@ -17,11 +24,9 @@ You need:
   the tools and the build.
 - **An internet connection**, to download the build tools and the source
   code.
-- **Your own copy of the game, in this exact release:** the Polish retail
-  *Evil Islands: Klątwa Zagubionej Duszy*, version 1.06 (published by Lemon
-  Interactive). Other releases and languages do not work yet: the
-  recompilation is tied to the exact program file of this one. Step 3 checks
-  it.
+- **Your own copy of the game:** the Polish retail *Evil Islands: Klątwa
+  Zagubionej Duszy*, version 1.06 (published by Lemon Interactive), the only
+  release tested so far (see the warning above).
 
 ## What goes where
 
@@ -111,8 +116,9 @@ textures, sounds, music and videos from this folder every time it runs.
 
    It must start with `8ed3f9a500d84d82` (in full:
    `8ed3f9a500d84d822bd311b74b1b49d5cd16dd12d3502c27d7667957311036c1`).
-   If it is different, your release is not supported yet. Stop here: the
-   next steps would not produce a working game.
+   If it is different, you have a release that has not been tested (another
+   version or language). Stop here: the next steps would most likely not
+   produce a working game.
 
 **What the game folder contains, and what each part is for:**
 
@@ -312,7 +318,7 @@ in `/Applications`. Your saves and settings are kept.
 
 | What you see | What to do |
 |---|---|
-| The fingerprint in Step 3 does not match | Your release is not supported yet. Only the Polish retail 1.06 works. |
+| The fingerprint in Step 3 does not match | Your copy is a release that has not been tested. Only the Polish retail 1.06 has been. |
 | `git apply` in Step 4 fails | If `git -C SwARc apply --reverse --check ../patches/swarc-local.patch` prints nothing, the changes are already in and you can go on. Otherwise SwARc is not in its clean state: run `git submodule update --init` again; if you changed files inside `SwARc/` yourself, save them first. |
 | `No FFmpeg in .../build/ffmpeg/install` | Step 5 was skipped or failed: run it again. |
 | `Could NOT find SDL3` or LLVM errors | A package from Step 1 is missing: run the `brew install` line again. |
