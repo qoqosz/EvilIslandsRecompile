@@ -9,7 +9,9 @@ EI Recomp lifts the 32-bit x86 code of the game (`game.exe`, `2dintmmx.dll`,
 `3dfpfpu.dll`) to C++ with SwARc and compiles it for arm64. The repository
 holds no game files and no lifted code: both come from the user's own copy
 of the game, on their machine. The repository map is in `AGENTS.md`; read
-it if you will change code, not only build it.
+it if you will change code, not only build it. `INSTALLATION.md` is the
+same procedure written for people: point the user to it, and keep both in
+step when a step changes.
 
 Work from the repository root. Run each phase in order, check its result
 before going on, and stop and report as soon as a check fails. Do not guess

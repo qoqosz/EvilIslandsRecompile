@@ -458,6 +458,9 @@
   outside it: the game, SwARc's libraries and the .app no longer use
   Homebrew's FFmpeg (was /opt/homebrew/opt/ffmpeg, GPL). ctest 61/61 (2 gfx
   skipped).
+- INSTALLATION.md: the step-by-step guide for people (game files, where
+  things go, updating, uninstalling); README kept compact, with an
+  unofficial-project notice at the top.
 - Agent docs: AGENTS.md (repository map and workflows) and the skill
   .agents/skills/evil_islands_build/SKILL.md (setup, game files, lift,
   build, checks, app). README has screenshots (docs/screenshots/, from

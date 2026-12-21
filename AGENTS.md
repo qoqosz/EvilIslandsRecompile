@@ -10,7 +10,8 @@ reimplemented as HLE (high-level emulation) handlers on SDL3, SDL_GPU
 and no JIT in the product.
 
 This file is the map of the repository for coding agents. The user-facing
-overview is [README.md](README.md); what works and what is next is
+overview is [README.md](README.md), the step-by-step guide for people
+[INSTALLATION.md](INSTALLATION.md); what works and what is next is
 [docs/status.md](docs/status.md). For a first build on a new machine, follow
 the skill [.agents/skills/evil_islands_build/SKILL.md](.agents/skills/evil_islands_build/SKILL.md).
 
@@ -98,6 +99,7 @@ game's UI text is Polish (menu: NOWA GRA, WCZYTAJ GRĘ, OPCJE, WYJŚCIE).
 | `tools/` | yes | Lift script, check runner, game driver, Unicorn tests, ABI audit data, save-format readers (see [tools/](#tools)). |
 | `tests/input/` | yes | Scripted input (`TEST_INPUT` format) for the tutorial checks. |
 | `docs/` | yes | `status.md`, `settings.md`, `app_bundle.md`, `crash_reports.md`, `save_format.md`, `screenshots/`. |
+| `README.md`, `INSTALLATION.md` | yes | The project's front page (keep it compact) and the installation guide for people. Installation steps live only in INSTALLATION.md (and, for agents, the skill); keep the two in step. |
 | `resources/icon.png` | yes | The app icon (original artwork, MIT). |
 | `.agents/skills/` | yes | Agent skills; `evil_islands_build` covers setup, lift and build. |
 | `original/` | no | The user's game folder (`game.exe`, DLLs, `res/`, `maps/`, `movies/`, `stream/`, ...). `EI_GAME_DIR` points here in dev builds. |
