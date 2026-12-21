@@ -109,7 +109,7 @@ game's UI text is Polish (menu: NOWA GRA, WCZYTAJ GRĘ, OPCJE, WYJŚCIE).
 | `tools/build_ffmpeg.sh` | yes | Builds the minimal LGPL FFmpeg (Bink demuxer and decoders, MP3, IMA ADPCM, libswscale) into `build/ffmpeg/install`. `CMakeLists.txt` points pkg-config there (`EI_FFMPEG_PREFIX`) and stops if it is missing or if FFmpeg resolves anywhere else. |
 | `build/` | no | `build/release`, `build/debug`, `build/ffmpeg/{obj,install}`. |
 | `.venv/` | no | Python venv for the tools. |
-| `local/`, `PLAN.md`, `HANDOVER.md` | no (`.git/info/exclude` or `.gitignore`) | Local working notes and machine-specific references (`local/original_plan_and_references.md`: the original phased plan); `local/ffmpeg-9.1-tarball/` is the earlier in-tree FFmpeg build, kept for reference. |
+| `local/`, `PLAN.md`, `HANDOVER.md` | no (`.git/info/exclude` or `.gitignore`) | Local working notes and machine-specific references (`local/original_plan_and_references.md`: the original phased plan). |
 
 ## How the pieces fit
 
