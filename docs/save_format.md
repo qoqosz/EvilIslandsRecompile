@@ -1,7 +1,8 @@
 # Save files of the original game
 
 The format of the original game's saves, as far as it is known.
-Tools: `tools/eisave/`.
+Tools: `tools/eisave/` (`codec.py` for the container and its LZ codec,
+`tree.py` for the element trees).
 
 ## Original save slot
 
@@ -59,4 +60,3 @@ Sections back to back, each a blob: u16 `size << 1`, or u32
 2. Interface (0x5F85C0 / 0x5F8420): quest ids (`zt7`, `q0g`), the message
    log text with colour codes (0x07 'C' + RGB), ...
 3. A blob from 0x7AFDF8, then the camera (0x410C10 on 0x79B2A8).
-

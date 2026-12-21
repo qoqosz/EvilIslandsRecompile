@@ -458,6 +458,10 @@
   outside it: the game, SwARc's libraries and the .app no longer use
   Homebrew's FFmpeg (was /opt/homebrew/opt/ffmpeg, GPL). ctest 61/61 (2 gfx
   skipped).
+- Agent docs: AGENTS.md (repository map and workflows) and the skill
+  .agents/skills/evil_islands_build/SKILL.md (setup, game files, lift,
+  build, checks, app). README has screenshots (docs/screenshots/, from
+  saves on days 59 and 63).
 
 ## Known issues
 - The credits (Autorzy) show no text, at 16 and 32 bits: the game uses a
