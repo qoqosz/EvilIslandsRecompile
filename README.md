@@ -2,7 +2,7 @@
   <img src="resources/icon.png" width="200" alt="EI Recomp icon: a golden dragon with red scales">
 </p>
 
-<h1 align="center">EI Recomp</h1>
+<h1 align="center">Evil Islands Recomp</h1>
 
 > [!IMPORTANT]
 > **Unofficial fan project.** EI Recomp is an independent, non-commercial
