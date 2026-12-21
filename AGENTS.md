@@ -244,14 +244,14 @@ dispatch, x87 on SoftFloat, MMX, HLE, crash reports), `tools/lifter_x86`
 `ExportJumpTables.java`), `platforms/win32/src/win32` (the Win32 module: one
 `.cpp` per DLL or area, such as `kernel32*.cpp`, `user32_*.cpp`,
 `gdi32.cpp`, `ddraw.cpp`, `d3d7.cpp`, `dinput.cpp`, `dsound.cpp`,
-`mss32.cpp`, `binkw32.cpp`, `winmm_mmio.cpp`), and the tests in `tests/`
+`mss32.cpp`, `binkw32.cpp`, `riched20.cpp`, `winmm_mmio.cpp`), and the tests in `tests/`
 and `platforms/win32/tests/`.
 
-The patch (95 files) adds or fixes, all of it generic: the old
+The patch (98 files) adds or fixes, all of it generic: the old
 `dinput.dll` (DirectX 7) interface, DirectDraw 2/3/4/7 and Direct3D 7
 behaviour (state blocks record deltas), GDI text and DC state, Miles (MP3
 ASI codec, IMA ADPCM WAVs, `AIL_decompress_ASI`), winmm `mmio*`, Bink calls,
-MMX lifting, presentation (window scale, fullscreen, frame pacing on the
+MMX lifting, the RichEdit control (RTF text), presentation (window scale, fullscreen, frame pacing on the
 display clock), the host cursor, the settings system, crash reports, and
 their tests.
 
@@ -321,7 +321,7 @@ run `tools/build_ffmpeg.sh`, reconfigure, test, `git add ffmpeg`.
   `check_keymap`, `check_host_cursor`, `check_responsive`, `check_version`,
   `check_save_name`, `check_hd_textures`, `check_skill_reset`,
   `check_shadows`, `check_antialias`, `check_color32`, `check_fp_native`,
-  `check_options`, `check_movies`; and `check_app_bundle` when the `.app`
+  `check_options`, `check_movies`, `check_credits`; and `check_app_bundle` when the `.app`
   exists. `--no-game` runs only the instant ones.
 - Run game checks one at a time; several games at once starve each other
   of frames and fail screenshot checks.

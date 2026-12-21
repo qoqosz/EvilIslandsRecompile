@@ -40,7 +40,8 @@ if [ "$GAME" = 1 ]; then
            check_text_descenders check_keymap check_host_cursor check_responsive \
            check_version check_save_name check_hd_textures \
            check_skill_reset check_shadows check_antialias \
-           check_color32 check_fp_native check_options check_movies; do
+           check_color32 check_fp_native check_options check_movies \
+           check_credits; do
     run "$PY" "tools/$c.py"
   done
 fi

@@ -465,10 +465,16 @@
   .agents/skills/evil-islands-build/SKILL.md (setup, game files, lift,
   build, checks, app). README has screenshots (docs/screenshots/, from
   saves on days 59 and 63).
+- The credits (Autorzy) show their text: SwARc has the RichEdit 2.0 control
+  as far as the game uses it (`riched20.cpp`: EM_STREAMIN of RTF through
+  `rtf.h`, EM_FORMATRANGE into a surface DC; anything else stops, naming the
+  message; RTF it does not model is a warning). The text is drawn unsmoothed,
+  as the game asks (SPI_SETFONTSMOOTHING), because its white background is a
+  colour key; that setting applies to RichEdit text only. A source colour key
+  now matches on the pixel's bits only: at 16 bits 0xFFFFFF never matched
+  white. Check: `tools/check_credits.py`, ctest `rtf`.
 
 ## Known issues
-- The credits (Autorzy) show no text, at 16 and 32 bits: the game uses a
-  RichEdit control (Riched20.dll), which is not provided.
 - Run the game checks one at a time: with several games open at once
   check_spells_save and check_hero_move get too few screenshots and fail
   (2026-12-19; both pass alone).

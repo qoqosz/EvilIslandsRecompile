@@ -216,7 +216,7 @@ index e30b55d..5d0d188 100644
  # SDL_GPU's shaders, one GLSL source per stage (gfx/shaders): glslang
  # compiles it to SPIR-V for Vulkan; for Metal, SPIRV-Cross turns a build
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
-index c8e55e3..c68bf6e 100644
+index c8e55e3..ad64127 100644
 --- a/platforms/win32/CMakeLists.txt
 +++ b/platforms/win32/CMakeLists.txt
 @@ -25,6 +25,7 @@ add_library(recomp_win32 SHARED
@@ -227,7 +227,14 @@ index c8e55e3..c68bf6e 100644
    src/win32/winmm_timer.cpp
    src/win32/kernel32_file.cpp
    src/win32/kernel32_sync.cpp
-@@ -41,6 +42,10 @@ add_library(recomp_win32 SHARED
+@@ -35,12 +36,17 @@ add_library(recomp_win32 SHARED
+   src/win32/user32_input.cpp
+   src/win32/user32_window.cpp
+   src/win32/gdi32.cpp
++  src/win32/riched20.cpp
+   src/win32/shell_net.cpp
+   src/win32/ws2_32.cpp
+   src/win32/com.cpp)
  target_include_directories(recomp_win32 PUBLIC src)
  target_link_libraries(recomp_win32 PUBLIC recomp_x86 recomp_pe SDL3::SDL3
                        PRIVATE recomp_gfx)  # user32: gfx::FitRect, gfx/present.h
@@ -238,7 +245,7 @@ index c8e55e3..c68bf6e 100644
  # Nothing in a game refers to an HLE module's symbols: keep the linker
  # from dropping them where it links --as-needed (ld64 keeps every dylib).
  if(NOT APPLE)
-@@ -80,6 +85,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
+@@ -80,6 +86,10 @@ target_link_libraries(recomp_xinput PUBLIC recomp_win32)
  add_library(recomp_dinput8 SHARED src/win32/dinput8.cpp)
  target_link_libraries(recomp_dinput8 PUBLIC recomp_win32 recomp_xinput)
  
@@ -2042,7 +2049,7 @@ index 7c8dc7c..a6e70e3 100644
    uint32_t riid = Arg(c, 1), out = Arg(c, 2);
    if (com::GuidEq(riid, kIID_IDirectSound8) || com::GuidEq(riid, kIID_IDirectSound)) {
 diff --git a/platforms/win32/src/win32/gdi32.cpp b/platforms/win32/src/win32/gdi32.cpp
-index 1a1132e..87e6b1d 100644
+index 1a1132e..548308a 100644
 --- a/platforms/win32/src/win32/gdi32.cpp
 +++ b/platforms/win32/src/win32/gdi32.cpp
 @@ -1,14 +1,30 @@
@@ -2080,7 +2087,7 @@ index 1a1132e..87e6b1d 100644
  
  namespace recomp::hle {
  namespace {
-@@ -16,21 +32,508 @@ namespace {
+@@ -16,21 +32,552 @@ namespace {
  std::atomic<uint32_t> g_next_gdi{0x00E00010};
  uint32_t NewGdi() { return g_next_gdi += 0x10; }
  
@@ -2114,6 +2121,7 @@ index 1a1132e..87e6b1d 100644
 +std::unordered_map<uint32_t, GdiFont> g_fonts;
 +std::unordered_map<uint32_t, SurfaceDC> g_dcs;
 +std::atomic<uint32_t> g_next_dc{0x00D10000};
++std::atomic<bool> g_font_smoothing{true};
 +
 +constexpr uint32_t kStockSystemFont = 0x00E00000u | 13;  // GetStockObject(SYSTEM_FONT)
 +
@@ -2212,7 +2220,7 @@ index 1a1132e..87e6b1d 100644
 +  return ct;
 +}
 +
-+TextBitmap RenderLine(const GdiFont& gf, const std::string& utf8, uint32_t argb) {
++TextBitmap RenderLine(const GdiFont& gf, const std::string& utf8, uint32_t argb, bool smooth) {
 +  TextBitmap out;
 +  double ascent = 0, descent = 0, leading = 0;
 +  CTFontRef ct = MakeCtFont(gf, &ascent, &descent, &leading);
@@ -2247,7 +2255,7 @@ index 1a1132e..87e6b1d 100644
 +      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
 +  CGColorSpaceRelease(cs);
 +  if (ctx) {
-+    CGContextSetShouldAntialias(ctx, true);
++    CGContextSetShouldAntialias(ctx, smooth);
 +    CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
 +    CGContextSetTextPosition(ctx, out.pad, cell_desc + out.pad);
 +    CTLineDraw(line, ctx);
@@ -2315,21 +2323,26 @@ index 1a1132e..87e6b1d 100644
 +  return &kDefault;
 +}
 +
-+void DrawTextBitmap(SurfaceDC& dc, uint32_t font, const std::string& utf8,
-+                    uint32_t argb, int x, int y, const guest::RECT* clip) {
++void DrawTextBitmap(SurfaceDC& dc, const GdiFont& font, const std::string& utf8,
++                    uint32_t argb, int x, int y, const guest::RECT* clip, bool smooth = true) {
 +#ifdef __APPLE__
-+  TextBitmap tb = RenderLine(*FindFont(font), utf8, argb);
++  TextBitmap tb = RenderLine(font, utf8, argb, smooth);
 +  BlendTextBitmap(dc, tb, x - tb.pad, y - tb.pad, clip);
 +#else
-+  (void)dc; (void)font; (void)utf8; (void)argb; (void)x; (void)y; (void)clip;
++  (void)dc; (void)font; (void)utf8; (void)argb; (void)x; (void)y; (void)clip; (void)smooth;
 +#endif
 +}
 +
++void DrawTextBitmap(SurfaceDC& dc, uint32_t font, const std::string& utf8,
++                    uint32_t argb, int x, int y, const guest::RECT* clip) {
++  DrawTextBitmap(dc, *FindFont(font), utf8, argb, x, y, clip);
++}
++
 +// Cell metrics (tmAscent/tmDescent/tmHeight ...) of a font, in pixels.
-+gdi::CellMetrics FontCellMetrics(uint32_t font) {
++gdi::CellMetrics FontCellMetrics(const GdiFont& font) {
 +#ifdef __APPLE__
 +  double asc = 0, desc = 0, lead = 0, em = 16;
-+  CTFontRef ct = MakeCtFont(*FindFont(font), &asc, &desc, &lead, &em);
++  CTFontRef ct = MakeCtFont(font, &asc, &desc, &lead, &em);
 +  CFRelease(ct);
 +  return gdi::MakeCellMetrics(asc, desc, lead, em);
 +#else
@@ -2337,11 +2350,11 @@ index 1a1132e..87e6b1d 100644
 +  return gdi::MakeCellMetrics(13, 3, 0, 13);
 +#endif
 +}
++gdi::CellMetrics FontCellMetrics(uint32_t font) { return FontCellMetrics(*FindFont(font)); }
 +
 +// Measures one line with the selected font, in pixels.
-+void MeasureLine(uint32_t font, const std::string& utf8, int* tw, int* th) {
++void MeasureLine(const GdiFont& gf, const std::string& utf8, int* tw, int* th) {
 +#ifdef __APPLE__
-+  const GdiFont& gf = *FindFont(font);
 +  double ascent = 0, descent = 0, leading = 0;
 +  CTFontRef ct = MakeCtFont(gf, &ascent, &descent, &leading);
 +  CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, utf8.c_str(),
@@ -2360,9 +2373,13 @@ index 1a1132e..87e6b1d 100644
 +  CFRelease(attr);
 +  CFRelease(ct);
 +#else
++  (void)gf;
 +  *tw = int(utf8.size()) * 8;
 +  *th = 16;
 +#endif
++}
++void MeasureLine(uint32_t font, const std::string& utf8, int* tw, int* th) {
++  MeasureLine(*FindFont(font), utf8, tw, th);
 +}
 +
 +std::vector<std::string> SplitLines(const std::string& s) {
@@ -2480,7 +2497,41 @@ index 1a1132e..87e6b1d 100644
 +  }
 +}
 +
++GdiFont FontOf(const GdiTextStyle& s) {
++  GdiFont f;
++  f.lf.lfHeight = -s.px;
++  f.lf.lfWeight = s.bold ? 700 : 400;
++  f.lf.lfItalic = s.italic;
++  std::strncpy(f.lf.lfFaceName, s.face.c_str(), sizeof f.lf.lfFaceName - 1);
++  return f;
++}
++
 +}  // namespace
++
++void GdiSetFontSmoothing(bool on) { g_font_smoothing = on; }
++bool GdiFontSmoothing() { return g_font_smoothing; }
++
++int GdiTextWidth(const GdiTextStyle& s, const std::string& utf8) {
++  int w = 0, h = 0;
++  MeasureLine(FontOf(s), utf8, &w, &h);
++  return w;
++}
++
++void GdiTextCell(const GdiTextStyle& s, int* ascent, int* descent) {
++  const gdi::CellMetrics m = FontCellMetrics(FontOf(s));
++  *ascent = m.ascent;
++  *descent = m.descent;
++}
++
++void GdiDrawText(uint32_t hdc, const GdiTextStyle& s, const std::string& utf8, uint32_t color,
++                 int x, int y) {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  auto it = g_dcs.find(hdc);
++  if (it == g_dcs.end() || !it->second.mem) return;
++  if (y >= it->second.h || y + 4 * s.px < 0) return;  // scrolled out
++  DrawTextBitmap(it->second, FontOf(s), utf8, ColorRefToArgb(color), x, y, nullptr,
++                 g_font_smoothing);
++}
 +
 +uint32_t GdiAcquireSurfaceDC(uint32_t mem, int w, int h, uint32_t pitch, gfx::Format fmt) {
 +  std::lock_guard<std::recursive_mutex> l(g_mu);
@@ -2597,7 +2648,7 @@ index 1a1132e..87e6b1d 100644
  
  HLE("gdi32.dll", GetDeviceCaps, 2) {
    switch (Arg(c, 1)) {
-@@ -50,34 +553,103 @@ HLE("gdi32.dll", GetDeviceCaps, 2) {
+@@ -50,34 +597,103 @@ HLE("gdi32.dll", GetDeviceCaps, 2) {
    }
  }
  
@@ -2711,7 +2762,7 @@ index 1a1132e..87e6b1d 100644
  HLE("gdi32.dll", GetPixel, 3) { return 0; }
  HLE("gdi32.dll", DPtoLP, 3) { return 1; }
  
-@@ -86,5 +658,248 @@ HLE("gdi32.dll", GetDIBits, 7) {
+@@ -86,5 +702,248 @@ HLE("gdi32.dll", GetDIBits, 7) {
    return 0;
  }
  
@@ -2963,14 +3014,15 @@ index 1a1132e..87e6b1d 100644
  }  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi32_dc.h b/platforms/win32/src/win32/gdi32_dc.h
 new file mode 100644
-index 0000000..cc2e3dd
+index 0000000..4e81fd6
 --- /dev/null
 +++ b/platforms/win32/src/win32/gdi32_dc.h
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,39 @@
 +#pragma once
 +// A DirectDraw surface handed to GDI as an HDC: GDI text and fills land in
 +// the surface's guest memory, then the game Blits it as usual.
 +#include <cstdint>
++#include <string>
 +
 +#include "runtime/gfx/device.h"
 +#include "win32/ddraw_types.h"
@@ -2982,6 +3034,27 @@ index 0000000..cc2e3dd
 +// Forgets what was selected into a window, screen or memory DC: a common
 +// DC returns to the defaults when released (ReleaseDC, EndPaint, DeleteDC).
 +void GdiResetDC(uint32_t hdc);
++
++// Font smoothing (SPI_SETFONTSMOOTHING), on at first. Games turn it off to
++// draw text on a colour-keyed surface, where smoothed edges would leave a
++// fringe of the key colour. It applies to GdiDrawText only: a game that fails
++// to read the old value never turns it back on, and its other text would stay
++// jagged for the rest of the run.
++void GdiSetFontSmoothing(bool on);
++bool GdiFontSmoothing();
++
++// Text drawn by other modules (riched20.cpp) without selecting a font: one
++// line of UTF-8 in a font given by its face and em height in pixels.
++struct GdiTextStyle {
++  std::string face;
++  int px = 16;
++  bool bold = false, italic = false;
++};
++int GdiTextWidth(const GdiTextStyle& s, const std::string& utf8);
++void GdiTextCell(const GdiTextStyle& s, int* ascent, int* descent);
++// (x, y) is the top left of the text's cell; `color` is a COLORREF.
++void GdiDrawText(uint32_t hdc, const GdiTextStyle& s, const std::string& utf8, uint32_t color,
++                 int x, int y);
 +
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/src/win32/gdi_metrics.h b/platforms/win32/src/win32/gdi_metrics.h
@@ -3038,17 +3111,20 @@ index 0000000..a07333f
 +
 +}  // namespace recomp::gdi
 diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
-index b2449dd..1cd659e 100644
+index b2449dd..6c90202 100644
 --- a/platforms/win32/src/win32/hle.cpp
 +++ b/platforms/win32/src/win32/hle.cpp
-@@ -30,6 +30,7 @@ const std::vector<std::string>& KnownDlls() {
+@@ -30,7 +30,9 @@ const std::vector<std::string>& KnownDlls() {
        "kernel32.dll", "user32.dll",  "gdi32.dll",    "advapi32.dll",
        "ole32.dll",    "version.dll", "winmm.dll",    "wsock32.dll",
        "ddraw.dll",    "mss32.dll",   "binkw32.dll",  "dbghelp.dll",
+-      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
 +      "dinput.dll",   "dsound.dll",
-       "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll"};
++      "imm32.dll",    "shfolder.dll", "ntdll.dll",   "opengl32.dll",
++      "riched20.dll"};
    return dlls;
  }
+ 
 diff --git a/platforms/win32/src/win32/host_cursor.h b/platforms/win32/src/win32/host_cursor.h
 new file mode 100644
 index 0000000..da62df8
@@ -4527,6 +4603,545 @@ index b95bb79..06a22fc 100644
    // Video memory DirectDraw reports, in MB. Games pick detail settings
    // from it; a game's best profile may need more than the default.
    uint32_t video_memory_mb = 64;
+diff --git a/platforms/win32/src/win32/riched20.cpp b/platforms/win32/src/win32/riched20.cpp
+new file mode 100644
+index 0000000..f150a73
+--- /dev/null
++++ b/platforms/win32/src/win32/riched20.cpp
+@@ -0,0 +1,254 @@
++// riched20: the RichEdit 2.0 control ("RichEdit20A") as far as games use it
++// to draw formatted text: EM_STREAMIN reads an RTF document (rtf.h) and
++// EM_FORMATRANGE draws it into a DC. The control itself is never drawn, as
++// for the other control classes (user32_window.cpp), and does no editing.
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "runtime/log.h"
++#include "win32/gdi32_dc.h"
++#include "win32/hle.h"
++#include "win32/kernel32_state.h"
++#include "win32/rtf.h"
++#include "win32/win32.h"
++
++namespace recomp::hle {
++namespace {
++
++constexpr uint32_t WM_NCCREATE = 0x0081, WM_NCDESTROY = 0x0082;
++constexpr uint32_t EM_FORMATRANGE = 0x0439, EM_SETBKGNDCOLOR = 0x0443, EM_STREAMIN = 0x0449;
++constexpr uint32_t SF_RTF = 2;
++constexpr int kDpi = 96;  // GetDeviceCaps(LOGPIXELSX/Y)
++
++struct Piece {
++  int x = 0;  // from the left edge
++  GdiTextStyle style;
++  uint32_t color = 0;
++  std::string text;  // UTF-8
++};
++
++struct Line {
++  int top = 0, height = 0, ascent = 0;
++  uint32_t first = 0, end = 0;  // character range, with the paragraph mark
++  std::vector<Piece> pieces;
++};
++
++struct Control {
++  rtf::Document doc;
++  uint32_t length = 0;
++  uint32_t bk_color = 0xFFFFFF;
++  int layout_width = -1;  // the width `lines` were laid out for
++  std::vector<Line> lines;
++};
++
++std::mutex g_mu;
++std::map<uint32_t, std::shared_ptr<Control>> g_controls;  // by hwnd
++
++int TwipsToPx(int t) { return int(std::floor(double(t) * kDpi / 1440 + 0.5)); }
++
++std::string Utf8(const std::u16string& s) {
++  bool bad = false;
++  return win32::Utf16ToUtf8(s.data(), s.size(), &bad);
++}
++
++// The face behind a font table name: Windows' font substitutes give the
++// fonts of a script ("Times New Roman CE") as the base face.
++std::string BaseFace(const std::string& name) {
++  for (const char* suffix : {" CE", " Cyr", " Greek", " Tur", " Baltic", " (Hebrew)", " (Arabic)"}) {
++    const size_t n = std::strlen(suffix);
++    if (name.size() > n && name.compare(name.size() - n, n, suffix) == 0)
++      return name.substr(0, name.size() - n);
++  }
++  return name;
++}
++
++GdiTextStyle StyleOf(const rtf::CharFormat& f) {
++  return {BaseFace(f.font.name), std::max(1, TwipsToPx(f.half_points * 10)), f.bold, f.italic};
++}
++
++void AddParagraph(const rtf::Paragraph& p, int width, uint32_t* pos, int* y,
++                  std::vector<Line>* out) {
++  struct Ch {
++    char16_t c;
++    size_t run;
++  };
++  std::vector<Ch> text;
++  for (size_t r = 0; r < p.runs.size(); r++)
++    for (char16_t c : p.runs[r].text) text.push_back({c, r});
++
++  // Pieces of [a, b), one per run, from x = 0; returns their width.
++  auto pieces = [&](size_t a, size_t b, std::vector<Piece>* to) {
++    int x = 0;
++    while (a < b) {
++      const size_t run = text[a].run;
++      std::u16string s;
++      for (; a < b && text[a].run == run; a++) s += text[a].c;
++      const rtf::CharFormat& f = p.runs[run].fmt;
++      Piece piece{x, StyleOf(f), f.color, Utf8(s)};
++      x += GdiTextWidth(piece.style, piece.text);
++      if (to) to->push_back(std::move(piece));
++    }
++    return x;
++  };
++
++  size_t a = 0;
++  do {
++    const int left = TwipsToPx(p.fmt.left + (a == 0 ? p.fmt.first : 0));
++    const int room = std::max(1, width - TwipsToPx(p.fmt.right) - left);
++    // The line ends at the paragraph's end, or after the last space whose
++    // words fit; a word wider than the line is cut.
++    size_t b = text.size();
++    if (pieces(a, b, nullptr) > room) {
++      size_t fit = 0;
++      for (size_t i = a; i < text.size(); i++) {
++        if (i > a && pieces(a, i + 1, nullptr) > room && text[i].c != u' ') {
++          b = fit ? fit : i;
++          break;
++        }
++        if (text[i].c == u' ') fit = i + 1;
++      }
++    }
++    size_t shown = b;
++    if (b < text.size())
++      while (shown > a && text[shown - 1].c == u' ') shown--;
++
++    Line line;
++    const int w = pieces(a, shown, &line.pieces);
++    int x = left;
++    if (p.fmt.align == rtf::Align::Center) x += (room - w) / 2;
++    if (p.fmt.align == rtf::Align::Right) x += room - w;
++    int descent = 0;
++    auto grow = [&](const GdiTextStyle& s) {
++      int asc = 0, desc = 0;
++      GdiTextCell(s, &asc, &desc);
++      line.ascent = std::max(line.ascent, asc);
++      descent = std::max(descent, desc);
++    };
++    for (Piece& piece : line.pieces) {
++      piece.x += x;
++      grow(piece.style);
++    }
++    if (line.pieces.empty()) grow(StyleOf(p.mark));
++    line.top = *y;
++    line.height = line.ascent + descent;
++    line.first = *pos + uint32_t(a);
++    line.end = *pos + uint32_t(b) + (b == text.size() ? 1 : 0);
++    *y += line.height;
++    out->push_back(std::move(line));
++    a = b;
++  } while (a < text.size());
++  *pos += uint32_t(text.size()) + 1;
++}
++
++void Layout(Control& k, int width) {
++  if (k.layout_width == width) return;
++  k.layout_width = width;
++  k.lines.clear();
++  uint32_t pos = 0;
++  int y = 0;
++  for (const rtf::Paragraph& p : k.doc.paras) AddParagraph(p, width, &pos, &y, &k.lines);
++  if (!k.lines.empty()) k.lines.back().end = k.length;  // no mark after the last
++}
++
++// EM_STREAMIN(format, EDITSTREAM*): the characters read.
++uint32_t StreamIn(Ctx& c, Control& k, uint32_t format, uint32_t es) {
++  if (format != SF_RTF) FatalF("RichEdit20A: EM_STREAMIN format %X is not implemented", format);
++  const uint32_t cookie = Rd32(es), callback = Rd32(es + 8);
++  constexpr uint32_t kChunk = 4096;
++  const uint32_t buf = uint32_t(HeapAllocProcess(kChunk + 4, true));
++  const uint32_t got = buf + kChunk;
++  std::string src;
++  uint32_t error = 0;
++  for (;;) {
++    Wr32(got, 0);
++    error = uint32_t(CallGuest(c, callback, {cookie, buf, kChunk, got}));
++    const uint32_t n = std::min(Rd32(got), kChunk);
++    if (error || !n) break;
++    src.append(reinterpret_cast<const char*>(GPtr(buf)), n);
++  }
++  HeapFreeProcess(buf);
++  k.doc = {};
++  k.layout_width = -1;
++  if (!error && !rtf::Reader::Read(src, &k.doc)) error = uint32_t(-16);  // not RTF
++  Wr32(es + 4, error);
++  k.length = uint32_t(k.doc.Length());
++  for (const std::string& w : k.doc.unmodelled)
++    WarnF("RichEdit20A: RTF \\%s is not modelled\n", w.c_str());
++  return k.length;
++}
++
++// EM_FORMATRANGE(render, FORMATRANGE*): lays the characters from cpMin out in
++// rc (twips) and draws them; returns the first character that did not fit.
++uint32_t FormatRange(Control& k, bool render, uint32_t fr) {
++  if (!fr) return 0;  // frees what the control cached for the device
++  const uint32_t hdc = Rd32(fr);
++  const int left = TwipsToPx(int32_t(Rd32(fr + 8))), top = TwipsToPx(int32_t(Rd32(fr + 12))),
++            right = TwipsToPx(int32_t(Rd32(fr + 16))), bottom = TwipsToPx(int32_t(Rd32(fr + 20)));
++  const uint32_t cp_min = Rd32(fr + 40), cp_max = Rd32(fr + 44);  // -1: to the end
++  Layout(k, right - left);
++  int origin = 0;
++  bool started = false;
++  uint32_t end = cp_min;
++  for (const Line& line : k.lines) {
++    if (line.end <= cp_min) continue;
++    if (line.first >= cp_max) break;
++    if (!started) {
++      origin = top - line.top;
++      started = true;
++    }
++    const int y = origin + line.top;
++    if (y + line.height > bottom) break;
++    if (render)
++      for (const Piece& p : line.pieces) {
++        int asc = 0, desc = 0;
++        GdiTextCell(p.style, &asc, &desc);
++        GdiDrawText(hdc, p.style, p.text, p.color, left + p.x, y + line.ascent - asc);
++      }
++    end = line.end;
++  }
++  return end;
++}
++
++HLE_NAMED("riched20.dll", "<richedit20a>", RichEditWndProc, 4) {
++  const uint32_t hwnd = Arg(c, 0), msg = Arg(c, 1), wp = Arg(c, 2), lp = Arg(c, 3);
++  std::shared_ptr<Control> k;
++  {
++    std::lock_guard<std::mutex> l(g_mu);
++    if (msg == WM_NCCREATE) {
++      g_controls[hwnd] = std::make_shared<Control>();
++      return 1;
++    }
++    if (msg == WM_NCDESTROY) {
++      g_controls.erase(hwnd);
++      return 0;
++    }
++    auto it = g_controls.find(hwnd);
++    if (it == g_controls.end()) return 0;
++    k = it->second;
++  }
++  switch (msg) {
++    case EM_STREAMIN: return StreamIn(c, *k, wp, lp);
++    case EM_FORMATRANGE: return FormatRange(*k, wp != 0, lp);
++    case EM_SETBKGNDCOLOR: {  // (system colour, COLORREF): the previous one
++      const uint32_t old = k->bk_color;
++      k->bk_color = wp ? 0xFFFFFF : lp;
++      return old;
++    }
++  }
++  // The edit messages (EM_*, 0xB0..0xDF) and RichEdit's own (WM_USER up).
++  if ((msg >= 0x00B0 && msg <= 0x00DF) || (msg >= 0x0400 && msg < 0x0500))
++    FatalF("RichEdit20A: message %04X is not implemented", msg);
++  return CallGuest(c, ProcAddress(ModuleHandle("user32.dll"), "DefWindowProcA"),
++                   {hwnd, msg, wp, lp});
++}
++
++}  // namespace
++}  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/rtf.h b/platforms/win32/src/win32/rtf.h
+new file mode 100644
+index 0000000..05cac0c
+--- /dev/null
++++ b/platforms/win32/src/win32/rtf.h
+@@ -0,0 +1,273 @@
++// The RTF reader behind the RichEdit control (riched20.cpp): text with
++// character runs and paragraph formats. Portable, no Windows or guest types.
++// Keywords that say nothing about how the text looks are skipped; anything
++// else it does not model is listed in Document::unmodelled, for the caller to
++// report.
++#pragma once
++#include <cstdint>
++#include <cstdlib>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "win32/win32.h"
++
++namespace recomp::rtf {
++
++struct Font {
++  std::string name;
++  int charset = 0;
++  bool operator==(const Font&) const = default;
++};
++
++struct CharFormat {
++  Font font;
++  int half_points = 24;      // \fs
++  bool bold = false, italic = false;
++  bool auto_color = true;    // \cf0 or no colour: the window text colour
++  uint32_t color = 0;        // COLORREF
++  bool operator==(const CharFormat&) const = default;
++};
++
++enum class Align { Left, Center, Right };
++
++struct ParaFormat {
++  Align align = Align::Left;
++  int first = 0, left = 0, right = 0;  // \fi, \li, \ri in twips
++};
++
++struct Run {
++  CharFormat fmt;
++  std::u16string text;
++};
++
++struct Paragraph {
++  ParaFormat fmt;
++  CharFormat mark;  // format of the paragraph mark: an empty line's height
++  std::vector<Run> runs;
++};
++
++struct Document {
++  std::vector<Paragraph> paras;  // the last one is ended by the text's end
++  std::set<std::string> unmodelled;
++
++  // Characters of the text, a paragraph mark between paragraphs as one.
++  size_t Length() const {
++    size_t n = paras.empty() ? 0 : paras.size() - 1;
++    for (const Paragraph& p : paras)
++      for (const Run& r : p.runs) n += r.text.size();
++    return n;
++  }
++};
++
++class Reader {
++ public:
++  // False if `src` is not RTF.
++  static bool Read(const std::string& src, Document* out) {
++    if (src.compare(0, 5, "{\\rtf") != 0) return false;
++    Reader r(src, out);
++    r.Parse();
++    return true;
++  }
++
++ private:
++  enum class Dest { Text, Skip, FontTable, ColorTable };
++  struct State {
++    Dest dest = Dest::Text;
++    int font = -1;  // index in the font table, -1: the default font
++    CharFormat fmt;
++    ParaFormat para;
++    int uc = 1;     // bytes standing in for a \u character
++  };
++
++  Reader(const std::string& s, Document* d) : s_(s), d_(*d) { d_ = {}; }
++
++  void Parse() {
++    std::vector<State> stack;
++    while (i_ < s_.size()) {
++      const char ch = s_[i_++];
++      if (ch == '{') {
++        stack.push_back(st_);
++        skip_ = 0;
++      } else if (ch == '}') {
++        if (stack.empty()) break;
++        st_ = stack.back();
++        stack.pop_back();
++        skip_ = 0;
++        if (stack.empty()) break;  // the end of the document
++      } else if (ch == '\\') {
++        Control();
++      } else if (ch != '\r' && ch != '\n') {
++        Byte(uint8_t(ch));
++      }
++    }
++    EndParagraph();
++  }
++
++  void Control() {
++    if (i_ >= s_.size()) return;
++    const char ch = s_[i_++];
++    if (!IsAlpha(ch)) {
++      switch (ch) {
++        case '\\': case '{': case '}': Byte(uint8_t(ch)); break;
++        case '\'': {
++          const std::string hex = s_.substr(i_, 2);
++          i_ += hex.size();
++          Byte(uint8_t(std::strtoul(hex.c_str(), nullptr, 16)));
++          break;
++        }
++        case '~': Char(0x00A0); break;
++        case '\r': case '\n': Word("par", false, 0); break;
++        case '*': starred_ = true; return;
++        default: Unmodelled(std::string(1, ch)); break;
++      }
++      return;
++    }
++    std::string word(1, ch);
++    while (i_ < s_.size() && IsAlpha(s_[i_])) word += s_[i_++];
++    std::string num;
++    if (i_ < s_.size() && (s_[i_] == '-' || IsDigit(s_[i_])))
++      do num += s_[i_++];
++      while (i_ < s_.size() && IsDigit(s_[i_]));
++    if (i_ < s_.size() && s_[i_] == ' ') i_++;  // the delimiter
++    Word(word, !num.empty(), int(std::strtol(num.c_str(), nullptr, 10)));
++  }
++
++  void Word(const std::string& w, bool has, int n) {
++    const bool starred = starred_;
++    starred_ = false;
++    if (st_.dest == Dest::Skip) return;
++    if (starred || w == "info" || w == "stylesheet") {
++      st_.dest = Dest::Skip;
++      return;
++    }
++    if (w == "fonttbl") { st_.dest = Dest::FontTable; return; }
++    if (w == "colortbl") { st_.dest = Dest::ColorTable; return; }
++    if (st_.dest == Dest::FontTable) {
++      if (w == "f") font_ = n;
++      else if (w == "fcharset") fonts_[font_].charset = n;
++      return;
++    }
++    if (st_.dest == Dest::ColorTable) {
++      const uint32_t v = uint32_t(n) & 0xFF;
++      if (w == "red") color_ = (color_ & ~0xFFu) | v;
++      else if (w == "green") color_ = (color_ & ~0xFF00u) | v << 8;
++      else if (w == "blue") color_ = (color_ & ~0xFF0000u) | v << 16;
++      return;
++    }
++
++    if (w == "par") EndParagraph();
++    else if (w == "pard") st_.para = {};
++    else if (w == "ql") st_.para.align = Align::Left;
++    else if (w == "qc") st_.para.align = Align::Center;
++    else if (w == "qr") st_.para.align = Align::Right;
++    else if (w == "fi") st_.para.first = n;
++    else if (w == "li") st_.para.left = n;
++    else if (w == "ri") st_.para.right = n;
++    else if (w == "plain") { st_.fmt = {}; st_.font = -1; }
++    else if (w == "deff") deff_ = n;
++    else if (w == "f") st_.font = n;
++    else if (w == "fs") st_.fmt.half_points = n > 0 ? n : 24;
++    else if (w == "b") st_.fmt.bold = !has || n;
++    else if (w == "i") st_.fmt.italic = !has || n;
++    else if (w == "cf") {
++      st_.fmt.auto_color = n <= 0 || size_t(n) >= colors_.size();
++      st_.fmt.color = st_.fmt.auto_color ? 0 : colors_[size_t(n)];
++    }
++    else if (w == "uc") st_.uc = n;
++    else if (w == "u") { Char(uint16_t(n)); skip_ = st_.uc; }
++    else if (!Invisible().count(w)) Unmodelled(w);
++  }
++
++  // Keywords without an effect on text on the screen: the header, languages,
++  // page and section layout, the document grid, what a style is called, tab
++  // stops (a \tab itself is reported).
++  static const std::set<std::string>& Invisible() {
++    static const std::set<std::string> k = {
++        "rtf", "ansi", "ansicpg", "deflang", "deflangfe", "viewkind", "viewscale",
++        "lang", "langfe", "langnp", "langfenp", "cgrid", "s", "cs", "nowidctlpar",
++        "widctlpar", "widowctrl", "faauto", "rin", "lin", "itap", "keepn", "keep",
++        "outlinelevel", "tx", "tqr", "tqc", "deftab", "margl", "margr", "margt",
++        "margb", "ftnbj", "aenddoc", "noxlattoyen", "expshrtn", "noultrlspc",
++        "dntblnsbdb", "nospaceforul", "hyphcaps", "horzdoc", "dghspace", "dgvspace",
++        "dghorigin", "dgvorigin", "dghshow", "dgvshow", "jcompress", "nolnhtadjtbl",
++        "fet", "sectd", "linex", "sectdefaultcl"};
++    return k;
++  }
++
++  void Byte(uint8_t b) {
++    if (skip_ > 0) {  // the stand-in of a \u
++      skip_--;
++      return;
++    }
++    if (st_.dest == Dest::FontTable) {
++      if (b != ';') fonts_[font_].name += char(b);
++      return;
++    }
++    if (st_.dest == Dest::ColorTable) {
++      if (b == ';') {
++        colors_.push_back(color_);
++        color_ = 0;
++      }
++      return;
++    }
++    if (st_.dest != Dest::Text) return;
++    uint16_t u = b;
++    if (b >= 0x80) {
++      const int charset = CurrentFont().charset;
++      if (charset == 238) {  // EASTEUROPE_CHARSET
++        u = win32::Cp1250ToUnicode(b);
++      } else {
++        if (charset != 0) Unmodelled("fcharset" + std::to_string(charset));
++        u = win32::Cp1252ToUnicode(b);
++      }
++    }
++    Char(u);
++  }
++
++  Font CurrentFont() const {
++    auto it = fonts_.find(st_.font < 0 ? deff_ : st_.font);
++    return it == fonts_.end() ? Font{} : it->second;
++  }
++
++  CharFormat CurrentFormat() const {
++    CharFormat f = st_.fmt;
++    f.font = CurrentFont();
++    return f;
++  }
++
++  void Char(uint16_t u) {
++    if (st_.dest != Dest::Text) return;
++    const CharFormat f = CurrentFormat();
++    if (runs_.empty() || !(runs_.back().fmt == f)) runs_.push_back({f, {}});
++    runs_.back().text += char16_t(u);
++  }
++
++  void EndParagraph() {
++    d_.paras.push_back({st_.para, CurrentFormat(), std::move(runs_)});
++    runs_.clear();
++  }
++
++  void Unmodelled(const std::string& w) {
++    if (st_.dest != Dest::Skip) d_.unmodelled.insert(w);
++  }
++
++  static bool IsAlpha(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
++  static bool IsDigit(char c) { return c >= '0' && c <= '9'; }
++
++  const std::string& s_;
++  Document& d_;
++  size_t i_ = 0;
++  State st_;
++  bool starred_ = false;
++  int skip_ = 0;
++  int deff_ = 0;
++  int font_ = 0;
++  uint32_t color_ = 0;
++  std::map<int, Font> fonts_;
++  std::vector<uint32_t> colors_;
++  std::vector<Run> runs_;
++};
++
++}  // namespace recomp::rtf
 diff --git a/platforms/win32/src/win32/shell_net.cpp b/platforms/win32/src/win32/shell_net.cpp
 index 7a3abeb..bc96a7b 100644
 --- a/platforms/win32/src/win32/shell_net.cpp
@@ -4580,10 +5195,10 @@ index 7a3abeb..bc96a7b 100644
  
  HLE_NAMED("wsock32.dll", "#115", WSAStartup, 2) {  // WSAStartup(version, WSADATA*)
 diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
-index 4aa597a..7172a21 100644
+index 4aa597a..ed8e518 100644
 --- a/platforms/win32/src/win32/user32_input.cpp
 +++ b/platforms/win32/src/win32/user32_input.cpp
-@@ -8,6 +8,7 @@
+@@ -8,12 +8,14 @@
  #include <atomic>
  #include <cstdint>
  #include <cstring>
@@ -4591,7 +5206,31 @@ index 4aa597a..7172a21 100644
  #include <map>
  #include <mutex>
  #include <string>
-@@ -350,15 +351,19 @@ HLE("user32.dll", LoadImageA, 6) {
+ #include <vector>
+ 
+ #include "runtime/log.h"
++#include "win32/gdi32_dc.h"
+ #include "win32/hle.h"
+ #include "win32/input_state.h"
+ #include "win32/kernel32_state.h"
+@@ -289,6 +291,16 @@ HLE("user32.dll", SystemParametersInfoA, 4) {
+       Wr32(pv + 8, uint32_t(g_display_w));
+       Wr32(pv + 12, uint32_t(g_display_h));
+       return 1;
++    case 0x004A:  // SPI_GETFONTSMOOTHING
++      if (!pv) {  // some games pass the pointer as uiParam
++        SetLastError(998);  // ERROR_NOACCESS
++        return 0;
++      }
++      Wr32(pv, GdiFontSmoothing() ? 1 : 0);
++      return 1;
++    case 0x004B:  // SPI_SETFONTSMOOTHING
++      GdiSetFontSmoothing(Arg(c, 1) != 0);
++      return 1;
+     case 0x0003:  // SPI_GETBEEP
+     case 0x0062:  // SPI_GETSCREENSAVERRUNNING
+       if (pv) Wr32(pv, 0);
+@@ -350,15 +362,19 @@ HLE("user32.dll", LoadImageA, 6) {
    WarnF("LoadImageA: bitmap resource %X not read; returning a handle\n", name);
    return next += 0x10;
  }
@@ -4617,7 +5256,7 @@ index 4aa597a..7172a21 100644
  // MessageBox(hwnd, text, caption, type) as a host dialog with the Win32
  // buttons, default button and icon; returns the ID of the button chosen.
  // Background runs log it and take the default button.
-@@ -383,7 +388,9 @@ uint32_t ShowMessageBox(uint32_t owner, const std::string& text,
+@@ -383,7 +399,9 @@ uint32_t ShowMessageBox(uint32_t owner, const std::string& text,
    }
    // MB_DEFBUTTON2..4 pick a later button.
    size_t def = std::min<size_t>((type >> 8) & 0xF, buttons.size() - 1);
@@ -4628,7 +5267,7 @@ index 4aa597a..7172a21 100644
    if (Background()) {
      std::fprintf(stderr, "MessageBox: answered \"%s\" (background run)\n",
                   buttons[def].label);
-@@ -408,7 +415,7 @@ uint32_t ShowMessageBox(uint32_t owner, const std::string& text,
+@@ -408,7 +426,7 @@ uint32_t ShowMessageBox(uint32_t owner, const std::string& text,
    SDL_MessageBoxData data{};
    data.flags = flags;
    data.window = owner ? SdlWindowFor(owner) : nullptr;
@@ -4637,7 +5276,7 @@ index 4aa597a..7172a21 100644
    data.title = title_utf8.c_str();
    data.message = text_utf8.c_str();
    data.numbuttons = int(sdl.size());
-@@ -531,6 +538,147 @@ HLE("user32.dll", wsprintfA, kCdecl) {
+@@ -531,6 +549,147 @@ HLE("user32.dll", wsprintfA, kCdecl) {
    return uint32_t(r.size());
  }
  
@@ -4786,7 +5425,7 @@ index 4aa597a..7172a21 100644
  }  // namespace hle
  }  // namespace recomp
 diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
-index d72bda4..0266145 100644
+index d72bda4..4e39186 100644
 --- a/platforms/win32/src/win32/user32_window.cpp
 +++ b/platforms/win32/src/win32/user32_window.cpp
 @@ -26,22 +26,74 @@
@@ -5683,7 +6322,21 @@ index d72bda4..0266145 100644
  // The system control classes every process has (see "built-in control
  // classes" below). Their window procedures are host handlers behind
  // thunks, so games can subclass them and chain with CallWindowProc.
-@@ -1214,7 +1717,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1164,6 +1667,13 @@ void EnsureSystemClasses() {
+     k.atom = g_next_atom++;
+     g_classes[n] = k;
+   }
++  // RichEdit's class (riched20.cpp). Windows registers it when Riched20.dll
++  // is loaded; here it is always there.
++  WndClass k;
++  k.name = "richedit20a";
++  k.wndproc = ThunkFor("riched20.dll", "<richedit20a>");
++  k.atom = g_next_atom++;
++  g_classes[k.name] = k;
+ }
+ 
+ // WNDCLASSA at wc, or the same fields 4 bytes on in WNDCLASSEXA (after
+@@ -1214,7 +1724,7 @@ HLE("user32.dll", CreateWindowExA, 12) {
             hinst = Arg(c, 10), param = Arg(c, 11);
    int32_t x = int32_t(Arg(c, 4)), y = int32_t(Arg(c, 5)), w = int32_t(Arg(c, 6)),
            h = int32_t(Arg(c, 7));
@@ -5692,7 +6345,7 @@ index d72bda4..0266145 100644
    EnsureSystemClasses();
    Window win;
    {
-@@ -1253,10 +1756,12 @@ HLE("user32.dll", CreateWindowExA, 12) {
+@@ -1253,10 +1763,12 @@ HLE("user32.dll", CreateWindowExA, 12) {
      EnsureSdlVideo();
      int cw, ch;
      ClientSize(win, &cw, &ch);
@@ -5706,7 +6359,7 @@ index d72bda4..0266145 100644
    }
    uint32_t hwnd = win.hwnd;
    {
-@@ -1326,6 +1831,7 @@ HLE("user32.dll", DestroyWindow, 1) {
+@@ -1326,6 +1838,7 @@ HLE("user32.dll", DestroyWindow, 1) {
    std::erase_if(g_timers, [&](const Timer& t) { return t.hwnd == hwnd; });
    if (g_focus == hwnd) g_focus = 0;
    if (g_active == hwnd) g_active = 0;
@@ -5714,7 +6367,7 @@ index d72bda4..0266145 100644
    return 1;
  }
  
-@@ -1461,7 +1967,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
+@@ -1461,7 +1974,7 @@ void ApplyRect(uint32_t hwnd, int x, int y, int w, int h, bool move, bool size)
      // a fullscreen one the screen's.
      sdl = win->mode_w || win->fullscreen ? nullptr : win->sdl;
    }
@@ -5723,7 +6376,7 @@ index d72bda4..0266145 100644
    if (moved || sized) UpdateFullscreen(hwnd);
    if (sized) Send(hwnd, WM_SIZE, 0, MkLparam(cw, ch));
    if (moved) Send(hwnd, WM_MOVE, 0, MkLparam(x, y));
-@@ -1583,7 +2089,7 @@ HLE("user32.dll", GetWindow, 2) {
+@@ -1583,7 +2096,7 @@ HLE("user32.dll", GetWindow, 2) {
  HLE("user32.dll", GetLastActivePopup, 1) { return Arg(c, 0); }
  
  HLE("user32.dll", FindWindowA, 2) {
@@ -5732,7 +6385,7 @@ index d72bda4..0266145 100644
    std::string title = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
    std::lock_guard<std::recursive_mutex> l(g_mu);
    for (auto& [h, w] : g_windows) {
-@@ -1605,7 +2111,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
+@@ -1605,7 +2118,7 @@ HLE("user32.dll", SetWindowTextA, 2) {
      w->title = t;
      s = w->sdl;
    }
@@ -5741,7 +6394,7 @@ index d72bda4..0266145 100644
    return 1;
  }
  
-@@ -1734,6 +2240,12 @@ HLE("user32.dll", GetMessageA, 4) {
+@@ -1734,6 +2247,12 @@ HLE("user32.dll", GetMessageA, 4) {
    return m.msg == WM_QUIT ? 0 : 1;
  }
  
@@ -5754,7 +6407,7 @@ index d72bda4..0266145 100644
  HLE("user32.dll", PostMessageA, 4) {
    uint32_t hwnd = Arg(c, 0);
    if (!hwnd) {
-@@ -1844,7 +2356,9 @@ HLE("user32.dll", KillTimer, 2) {
+@@ -1844,7 +2363,9 @@ HLE("user32.dll", KillTimer, 2) {
  }
  
  HLE("user32.dll", TranslateMessage, 1) {
@@ -5765,7 +6418,7 @@ index d72bda4..0266145 100644
    uint32_t m = Arg(c, 0);
    uint32_t msg = Rd32(m + 4), vk = Rd32(m + 8);
    if (msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN) return 0;
-@@ -1871,6 +2385,7 @@ HLE("user32.dll", TranslateMessage, 1) {
+@@ -1871,6 +2392,7 @@ HLE("user32.dll", TranslateMessage, 1) {
        if (e.vk == vk) ch = uint8_t(shift ? e.s : e.n);
    }
    if (!ch) return 0;
@@ -5773,7 +6426,7 @@ index d72bda4..0266145 100644
    Post(Rd32(m), msg == WM_SYSKEYDOWN ? WM_SYSCHAR : WM_CHAR, ch, Rd32(m + 12));
    return 1;
  }
-@@ -2133,12 +2648,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
+@@ -2133,12 +2655,7 @@ HLE64("user32.dll", CallNextHookEx, 4) { return 0; }
  
  HLE("user32.dll", ShowCursor, 1) {
    g_cursor_count += Arg(c, 0) ? 1 : -1;
@@ -5787,7 +6440,7 @@ index d72bda4..0266145 100644
    return uint32_t(g_cursor_count);
  }
  
-@@ -2299,16 +2809,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
+@@ -2299,16 +2816,21 @@ HLE("user32.dll", ChangeDisplaySettingsA, 2) {
  // Device contexts are named after their window (see DcForWindow); the
  // screen DC (GetDC(NULL)) is a constant.
  HLE("user32.dll", GetDC, 1) { return DcForWindow(Arg(c, 0)); }
@@ -5812,7 +6465,7 @@ index d72bda4..0266145 100644
  HLE("user32.dll", DrawFrameControl, 4) { return 1; }
  
  // ---- clipboard (not wired to the host yet) --------------------------------------------
-@@ -2319,6 +2834,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
+@@ -2319,6 +2841,315 @@ HLE("user32.dll", EmptyClipboard, 0) { return 0; }
  HLE("user32.dll", GetClipboardData, 1) { return 0; }
  HLE("user32.dll", SetClipboardData, 2) { return 0; }
  
@@ -6329,10 +6982,10 @@ index 0000000..0e4f179
 +}  // namespace
 +}  // namespace recomp::hle
 diff --git a/platforms/win32/tests/CMakeLists.txt b/platforms/win32/tests/CMakeLists.txt
-index 3680525..40fdb48 100644
+index 3680525..99e0644 100644
 --- a/platforms/win32/tests/CMakeLists.txt
 +++ b/platforms/win32/tests/CMakeLists.txt
-@@ -12,3 +12,54 @@ add_test(NAME win32_text COMMAND win32_text_test)
+@@ -12,3 +12,60 @@ add_test(NAME win32_text COMMAND win32_text_test)
  add_executable(pe_test pe_test.cpp)
  target_link_libraries(pe_test PRIVATE recomp_pe)
  add_test(NAME pe COMMAND pe_test)
@@ -6342,6 +6995,12 @@ index 3680525..40fdb48 100644
 +target_include_directories(gdi_metrics_test PRIVATE ../src)
 +target_compile_features(gdi_metrics_test PRIVATE cxx_std_20)
 +add_test(NAME gdi_metrics COMMAND gdi_metrics_test)
++
++# rtf_test: the RTF reader of the RichEdit control (win32/rtf.h); portable.
++add_executable(rtf_test rtf_test.cpp)
++target_include_directories(rtf_test PRIVATE ${RECOMP_ROOT}/src ../src)
++target_compile_features(rtf_test PRIVATE cxx_std_20)
++add_test(NAME rtf COMMAND rtf_test)
 +
 +# dblclick_test: Windows' double-click rules (win32/dblclick.h); portable.
 +add_executable(dblclick_test dblclick_test.cpp)
@@ -6577,10 +7236,10 @@ index 0000000..52e4c65
 +}
 diff --git a/platforms/win32/tests/ddraw_format_test.cpp b/platforms/win32/tests/ddraw_format_test.cpp
 new file mode 100644
-index 0000000..2f46ce1
+index 0000000..ed90415
 --- /dev/null
 +++ b/platforms/win32/tests/ddraw_format_test.cpp
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,79 @@
 +// Tests of the DirectDraw pixel formats reported to games
 +// (EnumTextureFormats, GetSurfaceDesc): the FOURCC codes of the compressed
 +// ones, and every enumerated format read back as itself; and of
@@ -6653,6 +7312,8 @@ index 0000000..2f46ce1
 +    const uint8_t a1[2] = {0x1F, 0xFC};  // 0xFC1F: alpha bit set, colour 0x7C1F
 +    CHECK(gfx::KeyPixel(a1, F::A1R5G5B5) == 0x7C1Fu);
 +    CHECK(gfx::KeyPixel(a1, F::R5G6B5) == 0xFC1Fu);
++    // A key wider than the pixel (white as 0xFFFFFF) matches on its bits.
++    CHECK((0xFFFFFFu & gfx::KeyMask(F::R5G6B5)) == 0xFFFFu);
 +  }
 +  if (g_fail) return 1;
 +  std::puts("ddraw_format_test: ok");
@@ -6995,6 +7656,84 @@ index 0000000..f2bf02c
 +  if (g_fail) return 1;
 +  std::puts("host_cursor_test: ok");
 +  return 0;
++}
+diff --git a/platforms/win32/tests/rtf_test.cpp b/platforms/win32/tests/rtf_test.cpp
+new file mode 100644
+index 0000000..76ad3df
+--- /dev/null
++++ b/platforms/win32/tests/rtf_test.cpp
+@@ -0,0 +1,72 @@
++// The RTF reader of the RichEdit control (win32/rtf.h): text and code pages,
++// character and paragraph formats with their group scope, skipped
++// destinations, and that what is not modelled is reported.
++
++#include <cstdio>
++#include <string>
++
++#include "win32/rtf.h"
++
++namespace {
++
++using namespace recomp::rtf;
++
++int g_failures = 0;
++
++void Check(bool ok, const char* what) {
++  if (!ok) {
++    std::printf("FAIL: %s\n", what);
++    g_failures++;
++  }
++}
++
++std::u16string Text(const Paragraph& p) {
++  std::u16string s;
++  for (const Run& r : p.runs) s += r.text;
++  return s;
++}
++
++const char kDoc[] =
++    "{\\rtf1\\ansi\\ansicpg1252\\deff0"
++    "{\\fonttbl{\\f0\\froman\\fcharset0\\fprq2{\\*\\panose 0202}Times New Roman;}\r\n"
++    "{\\f7\\froman\\fcharset238 Times New Roman CE;}}"
++    "{\\colortbl;\\red192\\green193\\blue194;\\red1\\green2\\blue3;}"
++    "{\\stylesheet{\\s1\\qr\\b Heading;}}{\\info{\\title Hidden}}"
++    "\\pard\\plain \\qc\\fi-284\\li284\\fs20 {\\b\\cf1 Bold}{\\f7 G\\'b3\\'f3w}\r\nny \\{x\\}\r\n"
++    "\\par }";
++
++}  // namespace
++
++int main() {
++  Document d;
++  Check(Reader::Read(kDoc, &d), "the document is RTF");
++  Check(d.unmodelled.empty(), "nothing is reported");
++  Check(d.paras.size() == 2, "\\par ends a paragraph, the text's end the last");
++  if (d.paras.size() == 2) {
++    const Paragraph& p = d.paras[0];
++    Check(Text(p) == u"BoldG\u0142\u00F3wny {x}", "text, code page 1250, line ends dropped");
++    Check(p.fmt.align == Align::Center && p.fmt.first == -284 && p.fmt.left == 284,
++          "paragraph format");
++    Check(p.runs.size() == 3, "a run per format");
++    Check(p.runs[0].fmt.bold && !p.runs[0].fmt.auto_color && p.runs[0].fmt.color == 0xC2C1C0,
++          "bold, colour as COLORREF");
++    Check(!p.runs[1].fmt.bold && p.runs[1].fmt.auto_color && p.runs[1].fmt.half_points == 20,
++          "a group's format ends with it");
++    Check(p.runs[1].fmt.font == Font{"Times New Roman CE", 238} &&
++              p.runs[2].fmt.font == Font{"Times New Roman", 0},
++          "fonts, \\deff");
++    Check(d.paras[1].runs.empty(), "an empty last paragraph");
++    Check(d.Length() == Text(p).size() + 1, "length with the paragraph mark");
++  }
++
++  Check(Reader::Read("{\\rtf1\\uc1 a\\u322 ?b\\tab c{\\b0 d}}", &d), "second document");
++  Check(d.paras.size() == 1 && Text(d.paras[0]) == u"a\u0142bcd", "\\u skips its stand-in");
++  Check(d.unmodelled == std::set<std::string>{"tab"}, "\\tab is reported");
++
++  Check(!Reader::Read("plain text", &d), "plain text is not RTF");
++  Reader::Read("{\\rtf1 }}}\\", &d);
++  Reader::Read("{\\rtf1\\'", &d);  // truncated: only must not crash
++
++  std::printf("%s\n", g_failures ? "rtf: FAILED" : "rtf: ok");
++  return g_failures ? 1 : 0;
 +}
 diff --git a/platforms/win32/tests/win32_text_test.cpp b/platforms/win32/tests/win32_text_test.cpp
 index 205d175..9f89af5 100644
@@ -7582,10 +8321,10 @@ index 0000000..736c8a0
 +
 +}  // namespace recomp::gfx
 diff --git a/src/runtime/gfx/format.cpp b/src/runtime/gfx/format.cpp
-index 6ee8ac3..7ab9d14 100644
+index 6ee8ac3..b2dae98 100644
 --- a/src/runtime/gfx/format.cpp
 +++ b/src/runtime/gfx/format.cpp
-@@ -127,6 +127,15 @@ uint32_t RawPixel(const uint8_t* p, Format f) {
+@@ -127,6 +127,20 @@ uint32_t RawPixel(const uint8_t* p, Format f) {
    }
  }
  
@@ -7594,14 +8333,19 @@ index 6ee8ac3..7ab9d14 100644
 +    case Format::A8R8G8B8: case Format::X8R8G8B8: return 0x00FFFFFFu;
 +    case Format::A1R5G5B5: case Format::X1R5G5B5: return 0x7FFFu;
 +    case Format::A4R4G4B4: case Format::X4R4G4B4: return 0x0FFFu;
-+    default: return 0xFFFFFFFFu;
++    default: {
++      // A key can have bits above the pixel's (0xFFFFFF for white, whatever
++      // the format).
++      const uint32_t bits = BitsPerPixel(f);
++      return bits < 32 ? (1u << bits) - 1 : 0xFFFFFFFFu;
++    }
 +  }
 +}
 +
  void PutRawPixel(uint8_t* p, Format f, uint32_t v) {
    switch (BitsPerPixel(f)) {
      case 32: p[3] = uint8_t(v >> 24); [[fallthrough]];
-@@ -168,6 +177,43 @@ uint32_t DecodePixel(const uint8_t* p, Format f) {
+@@ -168,6 +182,43 @@ uint32_t DecodePixel(const uint8_t* p, Format f) {
    }
  }
  
