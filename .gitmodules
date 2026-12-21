@@ -1,0 +1,8 @@
+[submodule "SwARc"]
+	path = SwARc
+	url = https://github.com/JTM-rootstorm/SwARc
+	ignore = dirty
+[submodule "ffmpeg"]
+	path = ffmpeg
+	url = https://github.com/FFmpeg/FFmpeg
+	shallow = true

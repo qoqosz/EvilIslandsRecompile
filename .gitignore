@@ -6,7 +6,6 @@ build/
 *.a
 *.dylib
 .DS_Store
-/SwARc/
 __pycache__/
 
 # Local only: Ghidra project (embeds the game binary), its logs, working notes

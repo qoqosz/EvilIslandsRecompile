@@ -14,7 +14,40 @@ endif()
 set(SwARc_DIR "${CMAKE_CURRENT_SOURCE_DIR}/SwARc" CACHE PATH "")
 set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
 enable_testing()
+
+# FFmpeg: the minimal LGPL build of the ffmpeg/ submodule that
+# tools/build_ffmpeg.sh installs, never a system or Homebrew one. SwARc
+# finds it with pkg-config (cmake/host.cmake), so its .pc files go first.
+set(EI_FFMPEG_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/build/ffmpeg/install" CACHE PATH
+    "Install prefix of the FFmpeg built by tools/build_ffmpeg.sh")
+if(NOT EXISTS "${EI_FFMPEG_PREFIX}/lib/pkgconfig/libavcodec.pc")
+  message(FATAL_ERROR "No FFmpeg in ${EI_FFMPEG_PREFIX}. Build it first:\n"
+          "  git submodule update --init ffmpeg && tools/build_ffmpeg.sh")
+endif()
+set(ENV{PKG_CONFIG_PATH} "${EI_FFMPEG_PREFIX}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+# pkg-config results are cached: forget an FFmpeg found anywhere else.
+foreach(_l avformat avcodec avutil swscale)
+  string(FIND "${pkgcfg_lib_FFMPEG_${_l}}" "${EI_FFMPEG_PREFIX}/" _pos)
+  if(DEFINED CACHE{pkgcfg_lib_FFMPEG_${_l}} AND NOT _pos EQUAL 0)
+    get_cmake_property(_cached CACHE_VARIABLES)
+    foreach(_v IN LISTS _cached)
+      if(_v MATCHES "^(pkgcfg_lib_FFMPEG_|FFMPEG_|__pkg_config_(checked|arguments)_FFMPEG)")
+        unset(${_v} CACHE)
+      endif()
+    endforeach()
+    break()
+  endif()
+endforeach()
+
 add_subdirectory("${SwARc_DIR}" swarc)
+
+foreach(_l avformat avcodec avutil swscale)
+  string(FIND "${pkgcfg_lib_FFMPEG_${_l}}" "${EI_FFMPEG_PREFIX}/" _pos)
+  if(NOT _pos EQUAL 0)
+    message(FATAL_ERROR "lib${_l} resolved to '${pkgcfg_lib_FFMPEG_${_l}}', "
+            "not the FFmpeg in ${EI_FFMPEG_PREFIX}")
+  endif()
+endforeach()
 
 recomp_add_lifted(ei_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
 

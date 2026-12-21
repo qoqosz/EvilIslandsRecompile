@@ -19,7 +19,7 @@
   (`--target app`), game folder picker/remembering. See docs/app_bundle.md;
   checks: tools/check_version.py, tools/check_app_bundle.py.
 - Game build matches SHA-256 8ed3f9a5... (game.exe, 3,825,725 bytes).
-- SwARc cloned at SwARc/ (commit 9170ecc, shallow, gitignored); local
+- SwARc is a submodule at SwARc/ (upstream commit 9170ecc, `ignore = dirty`); local
   compatibility changes captured in `patches/swarc-local.patch`.
 - SwARc built debug preset with llvm@22; 44/44 ctest pass (2 gfx tests skipped).
 - Ghidra headless exports for game.exe and both DLLs -> analysis/symbols/{game,2dintmmx,3dfpfpu}/{functions,jumptables}.tsv
@@ -446,6 +446,18 @@
   `tools/check_skill_reset.py`; also looked at in the village shop, at
   1280x800 and after a save and load. Not checked: casting, after a reset,
   a spell the hero is no longer skilled enough to be given.
+- **Submodules and a minimal FFmpeg** (2026-12-21): SwARc and FFmpeg are
+  git submodules (SwARc at upstream 9170ecc plus patches/swarc-local.patch;
+  FFmpeg at tag n9.1, the same sources as the 9.1 tarball built before).
+  tools/build_ffmpeg.sh builds FFmpeg out of tree into build/ffmpeg/install
+  (LGPL, shared; bink demuxer, bink/binkaudio_rdft/binkaudio_dct/mp3float
+  and adpcm_ima_wav decoders, mpegaudio parser, libswscale; no avdevice,
+  avfilter, swresample). The adpcm_ima_wav decoder is there only for ctest
+  audio_source's reference. CMakeLists.txt puts it first on PKG_CONFIG_PATH,
+  drops a cached FFmpeg found elsewhere and stops if any libav* resolves
+  outside it: the game, SwARc's libraries and the .app no longer use
+  Homebrew's FFmpeg (was /opt/homebrew/opt/ffmpeg, GPL). ctest 61/61 (2 gfx
+  skipped).
 
 ## Known issues
 - The credits (Autorzy) show no text, at 16 and 32 bits: the game uses a
