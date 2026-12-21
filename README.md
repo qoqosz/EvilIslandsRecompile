@@ -60,7 +60,7 @@ game. It has been tested only with the **Polish retail release, version
   instructions: the tools, which game files are needed, building, playing,
   settings and updating.
 - Using an AI coding agent? Point it at the bundled skill,
-  [.agents/skills/evil_islands_build/SKILL.md](.agents/skills/evil_islands_build/SKILL.md),
+  [.agents/skills/evil-islands-build/SKILL.md](.agents/skills/evil-islands-build/SKILL.md),
   and it can do the setup, the build and the checks for you.
 
 A build contains no game assets, but it does contain the game's program

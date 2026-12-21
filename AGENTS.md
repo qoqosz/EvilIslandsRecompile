@@ -13,7 +13,7 @@ This file is the map of the repository for coding agents. The user-facing
 overview is [README.md](README.md), the step-by-step guide for people
 [INSTALLATION.md](INSTALLATION.md); what works and what is next is
 [docs/status.md](docs/status.md). For a first build on a new machine, follow
-the skill [.agents/skills/evil_islands_build/SKILL.md](.agents/skills/evil_islands_build/SKILL.md).
+the skill [.agents/skills/evil-islands-build/SKILL.md](.agents/skills/evil-islands-build/SKILL.md).
 
 ## Rules
 
@@ -101,7 +101,7 @@ game's UI text is Polish (menu: NOWA GRA, WCZYTAJ GRĘ, OPCJE, WYJŚCIE).
 | `docs/` | yes | `status.md`, `settings.md`, `app_bundle.md`, `crash_reports.md`, `save_format.md`, `screenshots/`. |
 | `README.md`, `INSTALLATION.md` | yes | The project's front page (keep it compact) and the installation guide for people. Installation steps live only in INSTALLATION.md (and, for agents, the skill); keep the two in step. |
 | `resources/icon.png` | yes | The app icon (original artwork, MIT). |
-| `.agents/skills/` | yes | Agent skills; `evil_islands_build` covers setup, lift and build. |
+| `.agents/skills/` | yes | Agent skills; `evil-islands-build` covers setup, lift and build. |
 | `original/` | no | The user's game folder (`game.exe`, DLLs, `res/`, `maps/`, `movies/`, `stream/`, ...). `EI_GAME_DIR` points here in dev builds. |
 | `generated/` | no | Lifted C++ (`gen_NNN.cpp`, about 90 files, ~160 MB). Output of `tools/relift.sh`. |
 | `SwARc/` | submodule | SwARc at upstream commit `9170ecc` (`ignore = dirty`), with the local patch applied in the working tree; `SwARc/out/build/debug` holds the standalone build with `recomp_lift`. |

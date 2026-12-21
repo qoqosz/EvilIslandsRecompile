@@ -462,7 +462,7 @@
   things go, updating, uninstalling); README kept compact, with an
   unofficial-project notice at the top.
 - Agent docs: AGENTS.md (repository map and workflows) and the skill
-  .agents/skills/evil_islands_build/SKILL.md (setup, game files, lift,
+  .agents/skills/evil-islands-build/SKILL.md (setup, game files, lift,
   build, checks, app). README has screenshots (docs/screenshots/, from
   saves on days 59 and 63).
 

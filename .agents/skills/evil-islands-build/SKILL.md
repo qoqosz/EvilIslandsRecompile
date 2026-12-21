@@ -1,5 +1,5 @@
 ---
-name: evil_islands_build
+name: evil-islands-build
 description: Set up a Mac and build EI Recomp (the native arm64 macOS recompilation of Evil Islands, 2000) from scratch, from the user's own copy of the game. It covers the toolchain, the SwARc and FFmpeg submodules, the game files, lifting game.exe and its DLLs with SwARc, building and checking the game, and the .app. Use when asked to build, set up, install, lift, relift, compile, package or run Evil Islands / EI Recomp on a Mac, after a fresh clone, or when a build of this repository fails.
 ---
 
