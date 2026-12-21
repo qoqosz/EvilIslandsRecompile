@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from check_scene_render import BUILD, ROOT, load  # noqa: E402
 
 ROUTE = [
-    "6.0 pointer 328 250", "6.3 click left 0.4",  # AUTORZY
+    "6.0 pointer 327 250", "6.3 click left 0.4",  # AUTORZY
     "17.0 shot first", "20.0 shot second",
     "20.5 key Escape 0.2",
 ]

@@ -377,7 +377,7 @@ for the key bindings.
 
 | Setting | Default | Possible values | What it changes |
 |---|---|---|---|
-| `resolution` | the game's saved choice (800x600 at first) | `WxH`, from `640x480` to `7680x4320`, e.g. `1280x800`, `1920x1080` | The game's resolution, the same as choosing it in the game's options (and saved like it). Widescreen sizes show a wider view. |
+| `resolution` | the game's saved choice (800x600 at first) | `WxH`, from `640x480` to `7680x4320`, e.g. `1280x800`, `1920x1080` | The game's resolution, the same as choosing it in the game's options (and saved like it). Widescreen sizes show a wider view; nothing is stretched, and the loading screens keep 4:3 with black sides. |
 | `fullscreen` | `desktop` | `window`, `desktop`, `exclusive` | `desktop`: full screen over the desktop, the picture scaled to fit with its shape kept. `window`: a window. `exclusive`: switches the display itself to the game's mode. Cmd+F (or Alt+Enter) switches while playing. |
 | `window_scale` | `1` | `0` to `16` | Window size in points per game pixel: at `1`, an 800x600 game is an 800x600-point window (sharp and twice as many pixels on Retina); `0` is pixel for pixel (small on Retina). The window never grows past the screen. |
 | `max_fps` | `60` | a frame rate; `0`: no cap | The most frames per second the game shows. Higher than 60 helps on 120 Hz displays; lower saves battery. |

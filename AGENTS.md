@@ -169,7 +169,8 @@ lifted entry point.
 | `ei_version.h.in` | Generated header: version and git hash (`-dirty` with uncommitted changes) for the label and crash reports. |
 | `hd_textures.cpp/.h` | Optional HD Lands pack: merges `<game>/hd/{textures,objtextures}.res` with the game's own into `<data dir>/hd/textures.res` and links it into the overlay. Setting `HD_TEXTURES` = off, terrain or on. |
 | `ei_cursor.cpp/.h`, `ei_cursor_pixels.h` | Shows the game's cursor images with the host (OS) cursor, so the pointer moves at display rate; replaces `DrawCursor` (0x5E54A0). The pixel rule is unit-tested by `tools/test_ei_cursor.py`. |
-| `movies.cpp/.h` | Full-screen movies: replaces `PlayMovieList` (0x458270); the setting that leaves out the two start-up logos; places movies taller than the screen. |
+| `movies.cpp/.h` | Full-screen movies: replaces `PlayMovieList` (0x458270); the setting that leaves out the two start-up logos; places movies taller than the screen, the loading screens (4:3, black around) and save previews. |
+| `widescreen.cpp/.h` | Screens wider than 4:3 without stretching: a wider view, the UI in the middle, the game screen's side panels at the edges (figures, texts, tooltips, mouse), dialog backdrops, camp screens with black sides, edge scrolling. Its header comment explains the coordinates. |
 | `skill_reset.cpp` | "Resetuj umiejętności" on the skills screen: replaces `DrawSkillsPanel` (0x6261A0) and `PressSkillsPanel` (0x626920). |
 | `shadow_cache.cpp` | Object shadows redrawn only when they would look different; replaces `DrawShadow` (0x51CE60). Setting `SHADOW_CACHE`. |
 | `terrain_shadow.cpp` | The terrain's self-shadowing ray (`TerrainShadowRay`, 0x6C92C0), native and exact. |
@@ -321,7 +322,7 @@ run `tools/build_ffmpeg.sh`, reconfigure, test, `git add ffmpeg`.
   `check_keymap`, `check_host_cursor`, `check_responsive`, `check_version`,
   `check_save_name`, `check_hd_textures`, `check_skill_reset`,
   `check_shadows`, `check_antialias`, `check_color32`, `check_fp_native`,
-  `check_options`, `check_movies`, `check_credits`; and `check_app_bundle` when the `.app`
+  `check_options`, `check_movies`, `check_credits`, `check_widescreen`; and `check_app_bundle` when the `.app`
   exists. `--no-game` runs only the instant ones.
 - Run game checks one at a time; several games at once starve each other
   of frames and fail screenshot checks.

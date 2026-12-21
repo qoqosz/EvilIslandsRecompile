@@ -13,9 +13,11 @@
 // player, 0x5DB3F0, sees to that).
 #include "movies.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "runtime/env.h"
+#include "widescreen.h"
 #include "runtime/settings.h"
 #include "x86/lifted.h"
 #include "x86/runtime.h"
@@ -43,15 +45,34 @@ bool StartupLogos() {
 
 }  // namespace
 
-void ei::PlaceMovieBlit(uint32_t caller, int surface_w, int surface_h, int32_t* left, int32_t* top,
+bool ei::PlaceMovieBlit(uint32_t caller, int surface_w, int surface_h, int32_t* left, int32_t* top,
                         int32_t* right, int32_t* bottom) {
   const int w = *right - *left, h = *bottom - *top;
-  if (caller != 0x5DB931 || h <= surface_h) return;  // the player's frame to the screen
+  // The loading screens, 800x600, stretched to all of the screen by the game:
+  // in the middle at 4:3, with black around.
+  if (caller == 0x5DA848 || caller == 0x5DAC1B || caller == 0x5DBEFC || caller == 0x5DBF47) {
+    if (w != surface_w || h != surface_h) return false;
+    const int fit_w = std::min(w, h * 4 / 3), fit_h = std::min(h, w * 3 / 4);
+    *left = (w - fit_w) / 2;
+    *right = *left + fit_w;
+    *top = (h - fit_h) / 2;
+    *bottom = *top + fit_h;
+    return true;
+  }
+  // The whole screen's picture for a save, 256x192.
+  if (caller == 0x5FD4E2) {
+    const int margin = ei::PreviewMargin(h);
+    *top += margin;
+    *bottom -= margin;
+    return margin > 0;
+  }
+  if (caller != 0x5DB931 || h <= surface_h) return false;  // the player's frame to the screen
   const int fit = int(int64_t(w) * surface_h / h);
   *left = (surface_w - fit) / 2;
   *right = *left + fit;
   *top = 0;
   *bottom = surface_h;
+  return false;
 }
 
 void recomp::gen::f_00458270(Ctx& c) {

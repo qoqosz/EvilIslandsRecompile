@@ -12,3 +12,39 @@ replace 004D9B80 MatrixStackPush    # src/fp/fp_matrix.cpp
 replace 0051CE60 DrawShadow         # src/shadow_cache.cpp
 replace 005E54A0 DrawCursor         # src/ei_cursor.cpp
 replace 006C92C0 TerrainShadowRay   # src/terrain_shadow.cpp
+replace 004F0E80 Projection         # src/widescreen.cpp, as all below
+replace 005F4990 CreateUi
+replace 005F76A0 UiMouse76A0
+replace 005F76E0 UiMouse76E0
+replace 005F7740 UiMouse7740
+replace 005F7780 UiMouse7780
+replace 005F77C0 UiMouse77C0
+replace 005F7800 UiMouse7800
+replace 005F7840 UiMouse7840
+replace 005F7880 UiWheel
+replace 005FD3D0 GrabUiSurface
+replace 005FDA80 DrawUiSurface
+replace 00630010 GlobalMapMouse
+replace 005E6D90 DrawFigure
+replace 005F7CA0 UiRectToPixels
+replace 005F7E00 PixelsToUi
+replace 005FCC00 CreateUiSurface
+replace 005FD3A0 PlaceUiSurface
+replace 005FEB90 DrawPanel
+replace 005FEBF0 UpdatePanelTips
+replace 005FECC0 DrawPanelTexts
+replace 005FED00 UpdatePanel
+replace 005FFCC0 PanelHotspotAt
+replace 005FFD30 PanelContains
+replace 00645210 MinimapPress
+replace 006462A0 DrawHeroPanel
+replace 0065E580 UpdateTip
+replace 005EB210 EdgeScroll
+replace 0060F050 InventoryFrame
+replace 0062C9C0 ShopFrame
+replace 0062EE30 GlobalMapOpen
+replace 00639D60 GameMouseMove
+replace 00603D00 DialogMouseMove
+replace 00622860 TradeListAt
+replace 00622D40 TradeGridAt
+replace 006159E0 TradeFrame

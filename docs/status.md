@@ -233,9 +233,8 @@
   +-1.5 ms around 16.67 (were +-0.2 ms with the spin).
 - Resolutions and fullscreen. The game renders correctly at 800x600, 1024x768,
   1280x960, 1600x1200 and widescreen (1280x800, 1440x900, 1920x1080 checked by
-  screenshot: menu, difficulty dialog, tutorial and the first gameplay scene;
-  the viewport gains width, HUD and dialogs anchor to the screen, UI sprites
-  and text keep their pixel size). Pick one with `EVILISLANDS_RESOLUTION=WxH`
+  screenshot: menu, difficulty dialog, tutorial and the first gameplay scene).
+  Pick one with `EVILISLANDS_RESOLUTION=WxH`
   (sets VideoResolution; unset, the registry value wins). The mode list
   offered to the game is `display_modes` in src/main.cpp (4:3 up to 1920x1440,
   wide up to 2560x1440), cut at the desktop size. Normal launches go
@@ -252,6 +251,17 @@
   cost CPU per pixel; a single SIGSEGV at 1920x1080 start-up was seen once in
   ~4 runs and not reproduced (not shown to be resolution related).
 
+- Widescreen without stretching (src/widescreen.cpp). The game computes a 4:3
+  projection and places its UI in 800x600 units whatever the screen is, so at
+  1280x800 the scene, the UI and the loading screens were all 20% too wide.
+  Now the camera sees more to the sides, dialogs and the menu keep their shape
+  in the middle, the game screen's side panels stand at the screen's edges
+  (drawing, texts, tooltips and mouse alike), the camp's screens and the
+  loading screens are 4:3 with black sides, and edge scrolling starts at the
+  screen's edges. A save made on a wide screen has its preview letterboxed.
+  4:3 sizes are unchanged. Check: tools/check_widescreen.py (1280x720 against
+  1280x960). SwARc: GameConfig::place_clear, and place_blit may ask for the
+  rest of the surface to be black.
 - Text descenders (y, j, p, ę) no longer clipped at high resolutions. The
   game scales its fonts with the resolution and draws each line into a rect
   about |lfHeight| tall without DT_NOCLIP. GDI clipping now widens a rect

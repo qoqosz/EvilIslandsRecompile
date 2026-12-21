@@ -26,9 +26,9 @@ from check_scene_render import BUILD, ROOT  # noqa: E402
 DATA = os.path.expanduser("~/Library/Application Support/evilislands")
 FROZEN = os.path.join(DATA, "checks", "village")
 ROUTE = [
-    "6.0 pointer 345 150", "6.3 click left 0.5",    # WCZYTAJ GRE
-    "9.0 pointer 128 112", "9.3 click left 0.4",    # SZYBKI ZAPIS
-    "10.0 pointer 160 367", "10.3 click left 0.5",  # OK
+    "6.0 pointer 341 150", "6.3 click left 0.5",    # WCZYTAJ GRE
+    "9.0 pointer 160 112", "9.3 click left 0.4",    # SZYBKI ZAPIS
+    "10.0 pointer 187 367", "10.3 click left 0.5",  # OK
 ]
 NAME = "terrain self-shadow ray"
 

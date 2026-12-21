@@ -41,16 +41,16 @@ from check_scene_render import BUILD, ROOT, load  # noqa: E402
 DATA = os.path.expanduser("~/Library/Application Support/evilislands")
 FROZEN = os.path.join(DATA, "checks", "village", "saveq")
 ROUTE = [
-    "7.0 pointer 345 150", "7.3 click left 0.5",      # WCZYTAJ GRE
-    "18.0 pointer 128 112", "18.3 click left 0.4",    # slot SZYBKI ZAPIS
-    "19.0 pointer 160 367", "19.3 click left 0.5",    # OK
-    "40.0 pointer 566 51", "40.3 click left 0.3",     # minimap: village
+    "7.0 pointer 341 150", "7.3 click left 0.5",      # WCZYTAJ GRE
+    "18.0 pointer 160 112", "18.3 click left 0.4",    # slot SZYBKI ZAPIS
+    "19.0 pointer 187 367", "19.3 click left 0.5",    # OK
+    "40.0 pointer 578 51", "40.3 click left 0.3",     # minimap: village
     "49.0 pointer 320 235", "49.3 click left 0.3",    # ground at the gate
     "76.0 pointer 318 316", "76.3 click left 0.5",    # close tutorial page
     "77.5 pointer 320 372", "77.7 click left 0.1",    # re-centre on the hero
     "78.0 click left 0.1",
     "84.0 shot gate",
-    "87.0 pointer 239 253", "87.3 click left 0.3",    # confirm zone change
+    "87.0 pointer 253 253", "87.3 click left 0.3",    # confirm zone change
     "125.0 shot village",
 ]
 END = 130
@@ -126,9 +126,9 @@ def main():
         if not (os.path.exists(gate) and os.path.exists(village)):
             raise SystemExit("FAIL: missing screenshots (route did not reach the gate)")
         # Zone-change dialogue: text in the middle box at 1280x800.
-        if cream_text(gate, (320, 340, 960, 420)) < 150:
+        if cream_text(gate, (373, 340, 907, 420)) < 150:
             raise SystemExit("FAIL: zone-change confirmation not shown (route went wrong)")
-        n = cream_text(village, (260, 560, 1000, 770))
+        n = cream_text(village, (323, 560, 940, 770))
         print(f"village dialogue text px: {n}")
         if n < 300:
             raise SystemExit("FAIL: village scene / dialogue box not rendered")

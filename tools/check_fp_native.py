@@ -26,9 +26,9 @@ from check_scene_render import BUILD, ROOT  # noqa: E402
 DATA = os.path.expanduser("~/Library/Application Support/evilislands")
 FROZEN = os.path.join(DATA, "checks", "village")
 ROUTE = [
-    "6.0 pointer 345 150", "6.3 click left 0.5",
-    "9.0 pointer 128 112", "9.3 click left 0.4",
-    "10.0 pointer 160 367", "10.3 click left 0.5",
+    "6.0 pointer 341 150", "6.3 click left 0.5",
+    "9.0 pointer 160 112", "9.3 click left 0.4",
+    "10.0 pointer 187 367", "10.3 click left 0.5",
 ]
 END = 30
 NAMES = ["frustum box 4F16A0", "matrix multiply 4D9880", "matrix stack push 4D9B80",

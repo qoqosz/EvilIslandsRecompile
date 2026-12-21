@@ -15,6 +15,7 @@
 #include "runtime/log.h"
 #include "x86/hle.h"
 #include "version_patch.h"
+#include "widescreen.h"
 #include "win32/process.h"
 #include "runtime/settings.h"
 
@@ -133,7 +134,7 @@ int main(int argc, char** argv) {
   game.window_scale = 1.0f;
   // The resolutions offered to the game (DirectDraw EnumDisplayModes):
   // checked in the menu and in play. Widescreen sizes render with a wider
-  // view; the HUD stretches to the screen's edges.
+  // view, nothing stretched (widescreen.h).
   for (auto [w, h] : {std::pair{800, 600}, {1024, 768}, {1280, 960}, {1600, 1200}, {1920, 1440},
                       {1280, 720}, {1280, 800}, {1440, 900}, {1600, 900}, {1680, 1050},
                       {1920, 1080}, {1920, 1200}, {2560, 1440}})
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
   game.host_cursor = ei::HostCursor;
   game.skip_blit = ei::SkipCursorBlit;
   game.place_blit = ei::PlaceMovieBlit;
+  game.place_clear = ei::PlaceUiClear;
 
   for (const char* key : {"CD-ROM PATH", "RESOURCES PATH", "WORK PATH", "SUPPORT PATH"}) {
     std::string value = game.guest_dir + "\\";

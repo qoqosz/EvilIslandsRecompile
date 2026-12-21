@@ -623,10 +623,10 @@ index 907ecda..ef5d4fb 100644
                                  std::chrono::duration<double>((target - 1) / m->fps));
    SyncGuest(*m);
 diff --git a/platforms/win32/src/win32/d3d7.cpp b/platforms/win32/src/win32/d3d7.cpp
-index ba9ae15..157a642 100644
+index ba9ae15..4120011 100644
 --- a/platforms/win32/src/win32/d3d7.cpp
 +++ b/platforms/win32/src/win32/d3d7.cpp
-@@ -10,15 +10,27 @@
+@@ -10,15 +10,28 @@
  // ARCHITECTURE.md). We do the same to the guest FPU and log it.
  
  #include <algorithm>
@@ -642,6 +642,7 @@ index ba9ae15..157a642 100644
  #include "win32/ddraw_impl.h"
  #include "win32/hle.h"
  #include "win32/kernel32_state.h"
++#include "win32/process.h"
 +#include "runtime/settings.h"
 +
 +// Settings read here (runtime/settings.h).
@@ -654,7 +655,7 @@ index ba9ae15..157a642 100644
  
  namespace recomp::ddraw {
  
-@@ -44,6 +56,29 @@ struct VertexBuffer : com::Object {
+@@ -44,6 +57,29 @@ struct VertexBuffer : com::Object {
    }
  };
  
@@ -684,7 +685,7 @@ index ba9ae15..157a642 100644
  struct Device : com::Object {
    uint32_t d3d = 0;       // IDirect3D7 guest pointer
    Surface* target = nullptr;
-@@ -56,13 +91,17 @@ struct Device : com::Object {
+@@ -56,13 +92,17 @@ struct Device : com::Object {
    std::map<uint32_t, guest::D3DLIGHT7> lights;
    std::map<uint32_t, bool> light_on;
    float clip_planes[32][4] = {};
@@ -703,7 +704,7 @@ index ba9ae15..157a642 100644
    guest::D3DDEVICEDESC7 d{};
    d.dwDevCaps = 0x1 | 0x10 | 0x40 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 |
                  0x8000 | 0x20000 | 0x80000 | (tnl ? 0x10000 : 0);
-@@ -70,7 +109,8 @@ guest::D3DDEVICEDESC7 DeviceDesc(bool tnl) {
+@@ -70,7 +110,8 @@ guest::D3DDEVICEDESC7 DeviceDesc(bool tnl) {
    p.dwSize = sizeof p;
    p.dwMiscCaps = 0x2 | 0x10 | 0x20 | 0x40;  // MASKZ, CULLNONE/CW/CCW
    p.dwRasterCaps = 0x1 | 0x10 | 0x80 | 0x100 | 0x2000 | 0x4000 | 0x10000 |
@@ -713,7 +714,7 @@ index ba9ae15..157a642 100644
    p.dwZCmpCaps = 0xFF;
    p.dwSrcBlendCaps = 0x1FFF;
    p.dwDestBlendCaps = 0x1FFF;
-@@ -150,7 +190,7 @@ void BindTarget(Device& d) {
+@@ -150,7 +191,7 @@ void BindTarget(Device& d) {
    Surface* t = d.target;
    State& s = St();
    // Back buffer / primary: gfx render target 0.
@@ -722,7 +723,7 @@ index ba9ae15..157a642 100644
    s.target_depth = t && t->zbuffer ? t->zbuffer->depth : 0;
    Gfx()->SetRenderTarget(s.target, s.target_depth);
  }
-@@ -171,6 +211,8 @@ namespace {
+@@ -171,6 +212,8 @@ namespace {
  
  using namespace ddraw;
  
@@ -731,7 +732,7 @@ index ba9ae15..157a642 100644
  // ---- IDirect3D7 -------------------------------------------------------------------
  
  HLE_NAMED("ddraw.dll", "IDirect3D7::QueryInterface", D3D7_QueryInterface, 3) {
-@@ -211,7 +253,7 @@ HLE_NAMED("ddraw.dll", "IDirect3D7::EnumDevices", D3D7_EnumDevices, 3) {
+@@ -211,7 +254,7 @@ HLE_NAMED("ddraw.dll", "IDirect3D7::EnumDevices", D3D7_EnumDevices, 3) {
    for (const auto& d : devs) {
      PutStr(buf, d.desc);
      PutStr(buf + 96, d.name);
@@ -740,7 +741,7 @@ index ba9ae15..157a642 100644
      std::memcpy(GPtr(desc), &dd, sizeof dd);
      if (!CallGuest(c, cb, {buf, buf + 96, desc, ctx})) break;
    }
-@@ -320,9 +362,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -320,9 +363,15 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
      d3d = d->d3d;
      std::memcpy(textures, d->textures, sizeof textures);
    }
@@ -756,7 +757,7 @@ index ba9ae15..157a642 100644
      for (uint32_t t : textures)
        if (t) com::Release(t);
      if (surf) com::Release(surf);
-@@ -332,7 +380,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
+@@ -332,7 +381,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Release", D3DD7_Release, 1) {
  }
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetCaps", D3DD7_GetCaps, 2) {
@@ -765,7 +766,23 @@ index ba9ae15..157a642 100644
    std::memcpy(GPtr(Arg(c, 1)), &d, sizeof d);
    return D3D_OK;
  }
-@@ -416,6 +464,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
+@@ -396,9 +445,14 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::Clear", D3DD7_Clear, 7) {
+            color = Arg(c, 4), zbits = Arg(c, 5), stencil = Arg(c, 6);
+   float z;
+   std::memcpy(&z, &zbits, 4);
++  std::vector<gfx::Rect> given;
++  if (rects) given.assign(G<gfx::Rect>(rects), G<gfx::Rect>(rects) + count);
++  if (Game().place_clear)
++    for (gfx::Rect& g : given)
++      Game().place_clear(Rd32(c.esp), &g.left, &g.top, &g.right, &g.bottom);
+   const gfx::Viewport& v = d->ff.viewport;  // clears are clipped to it
+   const std::vector<gfx::Rect> r =
+-      gfx::ClipRects(count, rects ? G<gfx::Rect>(rects) : nullptr,
++      gfx::ClipRects(count, rects ? given.data() : nullptr,
+                      {int32_t(v.x), int32_t(v.y), int32_t(v.x + v.width), int32_t(v.y + v.height)});
+   if (!r.empty()) Gfx()->Clear(uint32_t(r.size()), r.data(), flags, color, z, stencil);
+   return D3D_OK;
+@@ -416,6 +470,7 @@ guest::D3DMATRIX Transform(const Device& d, uint32_t type) {
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTransform", D3DD7_SetTransform, 3) {
    Device* d = Dev(c);
    const guest::D3DMATRIX& m = *G<guest::D3DMATRIX>(Arg(c, 2));
@@ -773,7 +790,7 @@ index ba9ae15..157a642 100644
    d->transforms[Arg(c, 1)] = m;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &m, 64);
    return D3D_OK;
-@@ -439,6 +488,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -439,6 +494,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
    for (int i = 0; i < 4; i++)
      for (int j = 0; j < 4; j++)
        for (int k = 0; k < 4; k++) r.m[i][j] += b.m[i][k] * a.m[k][j];
@@ -781,7 +798,7 @@ index ba9ae15..157a642 100644
    d->transforms[Arg(c, 1)] = r;
    if (float* f = gfx::FfTransform(d->ff, Arg(c, 1))) std::memcpy(f, &r, 64);
    return D3D_OK;
-@@ -446,6 +496,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
+@@ -446,6 +502,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::MultiplyTransform", D3DD7_MultiplyTran
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetViewport", D3DD7_SetViewport, 2) {
    Device* d = Dev(c);
@@ -789,7 +806,7 @@ index ba9ae15..157a642 100644
    d->viewport = *G<guest::D3DVIEWPORT7>(Arg(c, 1));
    const auto& v = d->viewport;
    d->ff.viewport = {v.dwX, v.dwY, v.dwWidth, v.dwHeight, v.dvMinZ, v.dvMaxZ};
-@@ -459,6 +510,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
+@@ -459,6 +516,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetViewport", D3DD7_GetViewport, 2) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetMaterial", D3DD7_SetMaterial, 2) {
    Device* d = Dev(c);
@@ -797,7 +814,7 @@ index ba9ae15..157a642 100644
    d->material = *G<guest::D3DMATERIAL7>(Arg(c, 1));
    static_assert(sizeof d->ff.material == sizeof d->material);
    std::memcpy(&d->ff.material, &d->material, sizeof d->material);
-@@ -491,9 +543,101 @@ void SyncLights(Device& d) {
+@@ -491,9 +549,101 @@ void SyncLights(Device& d) {
    }
  }
  
@@ -899,7 +916,7 @@ index ba9ae15..157a642 100644
    d->lights[Arg(c, 1)] = l;
    SyncLights(*d);
    return D3D_OK;
-@@ -509,6 +653,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
+@@ -509,6 +659,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetLight", D3DD7_GetLight, 3) {
  
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::LightEnable", D3DD7_LightEnable, 3) {
    Device* d = Dev(c);
@@ -907,7 +924,7 @@ index ba9ae15..157a642 100644
    d->light_on[Arg(c, 1)] = Arg(c, 2) != 0;
    SyncLights(*d);
    return D3D_OK;
-@@ -524,6 +669,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
+@@ -524,6 +675,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetRenderState", D3DD7_SetRenderState,
    Device* d = Dev(c);
    uint32_t s = Arg(c, 1), v = Arg(c, 2);
    if (s >= 256) return D3D_OK;
@@ -915,7 +932,7 @@ index ba9ae15..157a642 100644
    d->ff.rs[s] = v;
    return D3D_OK;
  }
-@@ -539,6 +685,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
+@@ -539,6 +691,10 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTextureStageState", D3DD7_SetTextur
    Device* d = Dev(c);
    uint32_t st = Arg(c, 1), type = Arg(c, 2), v = Arg(c, 3);
    if (st >= 8 || type >= 33) return D3D_OK;
@@ -926,7 +943,7 @@ index ba9ae15..157a642 100644
    d->ff.tss[st][type] = v;
    // D3DTSS_ADDRESS sets the addressing of both u and v.
    if (type == 12) d->ff.tss[st][13] = d->ff.tss[st][14] = v;
-@@ -558,10 +708,11 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
+@@ -558,10 +714,11 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetTexture", D3DD7_SetTexture, 3) {
    if (st >= 8) return D3DERR_INVALIDCALL;
    Surface* s = surf ? com::As<Surface>(surf) : nullptr;
    if (surf && !s) return D3DERR_INVALIDCALL;
@@ -939,7 +956,7 @@ index ba9ae15..157a642 100644
    return D3D_OK;
  }
  
-@@ -574,6 +725,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
+@@ -574,6 +731,72 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::GetTexture", D3DD7_GetTexture, 3) {
    return D3D_OK;
  }
  
@@ -1012,7 +1029,7 @@ index ba9ae15..157a642 100644
  HLE_NAMED("ddraw.dll", "IDirect3DDevice7::ValidateDevice", D3DD7_ValidateDevice, 2) {
    Wr32(Arg(c, 1), 1);
    return D3D_OK;
-@@ -583,6 +800,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
+@@ -583,6 +806,7 @@ HLE_NAMED("ddraw.dll", "IDirect3DDevice7::SetClipPlane", D3DD7_SetClipPlane, 3)
    Device* d = Dev(c);
    uint32_t i = Arg(c, 1);
    if (i >= 32) return D3DERR_INVALIDCALL;
@@ -1136,7 +1153,7 @@ index 0000000..13bcd29
 +
 +}  // namespace recomp
 diff --git a/platforms/win32/src/win32/ddraw.cpp b/platforms/win32/src/win32/ddraw.cpp
-index 34266a6..ca4a7e2 100644
+index 34266a6..91c99ed 100644
 --- a/platforms/win32/src/win32/ddraw.cpp
 +++ b/platforms/win32/src/win32/ddraw.cpp
 @@ -23,17 +23,29 @@
@@ -1389,18 +1406,28 @@ index 34266a6..ca4a7e2 100644
      com::AddRef(self);
      Wr32(out, self);
      return DD_OK;
-@@ -964,7 +1082,10 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
+@@ -964,7 +1082,20 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::Blt", DDS7_Blt, 6) {
    uint32_t fillv = fx ? G<guest::DDBLTFX>(fx)->dwFillColor : 0;
    guest::RECT dr = ReadRect(drect, *dst);
    guest::RECT sr = src ? ReadRect(srect, *src) : guest::RECT{};
-+  if (Game().place_blit)
-+    Game().place_blit(Rd32(c.esp), dst->width, dst->height, &dr.left, &dr.top, &dr.right, &dr.bottom);
++  const bool rest_black =
++      Game().place_blit && Game().place_blit(Rd32(c.esp), dst->width, dst->height, &dr.left,
++                                             &dr.top, &dr.right, &dr.bottom);
    if (!InSurface(dr, *dst) || (src && !InSurface(sr, *src))) return DDERR_INVALIDRECT;
++  if (rest_black) {
++    const guest::RECT rest[] = {{0, 0, dst->width, dr.top},
++                                {0, dr.bottom, dst->width, dst->height},
++                                {0, dr.top, dr.left, dr.bottom},
++                                {dr.right, dr.top, dst->width, dr.bottom}};
++    for (const guest::RECT& r : rest)
++      if (r.left < r.right && r.top < r.bottom)
++        if (uint32_t hr = BltImpl(*dst, r, nullptr, {}, false, 0, true, false, 0)) return hr;
++  }
 +  if (SkipCursorBlit(Rd32(c.esp), *dst, dr)) return DD_OK;
    return BltImpl(*dst, dr, src, sr, key, keyval, fill, zfill, fillv);
  }
  
-@@ -978,6 +1099,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
+@@ -978,6 +1109,7 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::BltFast", DDS7_BltFast, 6) {
    if (!InSurface(sr, *src) || x > dst->width || y > dst->height) return DDERR_INVALIDRECT;
    guest::RECT dr{x, y, x + (sr.right - sr.left), y + (sr.bottom - sr.top)};
    if (!InSurface(dr, *dst)) return DDERR_INVALIDRECT;
@@ -1408,7 +1435,7 @@ index 34266a6..ca4a7e2 100644
    bool key = (flags & 1) && src->has_ck_src;  // DDBLTFAST_SRCCOLORKEY
    return BltImpl(*dst, dr, src, sr, key, src->ck_src.dwColorSpaceLowValue,
                   false, false, 0);
-@@ -1015,8 +1137,48 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
+@@ -1015,8 +1147,48 @@ HLE_NAMED("ddraw.dll", "IDirectDrawSurface7::GetColorKey", DDS7_GetColorKey, 3)
    return DDERR_NOCOLORKEY;
  }
  
@@ -4522,7 +4549,7 @@ index 78e8890..1dc48c0 100644
      // A DLL lifted at another base, or not at all, has no functions here.
      if (m.img.entry && !IsLifted(m.img.entry))
 diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
-index b95bb79..06a22fc 100644
+index b95bb79..4dbb2e4 100644
 --- a/platforms/win32/src/win32/process.h
 +++ b/platforms/win32/src/win32/process.h
 @@ -8,6 +8,7 @@
@@ -4552,7 +4579,7 @@ index b95bb79..06a22fc 100644
  
    // Optional: where the game keeps its own cursor and how it scales
    // pointer movement, for games that re-centre the pointer every frame
-@@ -40,6 +53,27 @@ struct GameConfig : recomp::GameConfig {
+@@ -40,6 +53,32 @@ struct GameConfig : recomp::GameConfig {
    bool (*game_cursor)(uint32_t userdata, int32_t* x, int32_t* y, float* kx,
                        float* ky) = nullptr;
  
@@ -4573,14 +4600,19 @@ index b95bb79..06a22fc 100644
 +  // exclusive) of a DirectDraw Blt, made by the guest code that returns to
 +  // `caller`, on a surface of surface_w x surface_h. For a game whose own
 +  // placing leaves the surface at sizes it was not made for: DirectDraw
-+  // fails such a blit (DDERR_INVALIDRECT) and nothing is drawn.
-+  void (*place_blit)(uint32_t caller, int surface_w, int surface_h, int32_t* left, int32_t* top,
++  // fails such a blit (DDERR_INVALIDRECT) and nothing is drawn. True: the rest
++  // of the surface is painted black.
++  bool (*place_blit)(uint32_t caller, int surface_w, int surface_h, int32_t* left, int32_t* top,
 +                     int32_t* right, int32_t* bottom) = nullptr;
++
++  // Optional: the same for each rectangle given to a Direct3D 7 Clear.
++  void (*place_clear)(uint32_t caller, int32_t* left, int32_t* top, int32_t* right,
++                      int32_t* bottom) = nullptr;
 +
    // How a game window that covers the whole screen the game sees (a
    // fullscreen window after a display mode change, DirectDraw exclusive
    // mode) is shown on the host. The frame keeps its aspect either way
-@@ -53,6 +87,22 @@ struct GameConfig : recomp::GameConfig {
+@@ -53,6 +92,22 @@ struct GameConfig : recomp::GameConfig {
    };
    Fullscreen fullscreen = Fullscreen::Desktop;
  

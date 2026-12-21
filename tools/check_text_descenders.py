@@ -22,8 +22,8 @@ BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
 MODES = {
     "800x600": (["2.0 pointer 205 97", "2.2 click left 0.6",
                  "3.5 pointer 150 215", "3.7 click left 0.6", "4.8 key Escape 0.1"], (190, 640), (90, 420)),
-    "1280x800": (["2.0 pointer 340 132", "2.2 click left 0.6",
-                  "3.5 pointer 240 293", "3.7 click left 0.6", "4.8 key Escape 0.1"], (272, 1000), (120, 590)),
+    "1280x800": (["2.0 pointer 337 132", "2.2 click left 0.6",
+                  "3.5 pointer 253 293", "3.7 click left 0.6", "4.8 key Escape 0.1"], (280, 954), (120, 590)),
 }
 
 
