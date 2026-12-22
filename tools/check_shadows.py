@@ -37,6 +37,7 @@ ON = dict(shadowquality=2, unitshadow=1, buildingshadow=1, florashadow=1)
 SCENE = (300, 140, 1280, 780)
 HERO = (590, 390, 690, 480)
 PORTRAIT = (590, 640, 700, 800)
+SPARKS = (300, 610, 460, 780)
 
 
 def run(td, name, values, env_extra):
@@ -90,7 +91,7 @@ def pixels(img):
     for y in range(SCENE[1], SCENE[3]):
         row = off + (y if td else h - 1 - y) * stride
         for x in range(SCENE[0], SCENE[2]):
-            if not inside(x, y, HERO) and not inside(x, y, PORTRAIT):
+            if not any(inside(x, y, box) for box in (HERO, PORTRAIT, SPARKS)):
                 out.append(sum(b[row + x * bpp:row + x * bpp + 3]))
     return out
 

@@ -87,9 +87,19 @@ def run(td, w, h):
         if not path or not os.path.exists(path):
             raise SystemExit(f"FAIL ({w}x{h}): a screenshot is missing: {path}")
         return Image.open(path).convert("RGB")
-    # Presents outside the scene (front_*) are the loading screen's frames.
-    fronts = sorted(glob.glob(os.path.join(shots, "front_*.bmp")))
-    img = {"loading": load(fronts[len(fronts) // 2] if fronts else None)}
+    # Presents outside the scene (front_*): the loading screens' frames, many in
+    # a row, and now and then a single one of the menu or the game.
+    bursts, last = [[]], 0
+    for path in sorted(glob.glob(os.path.join(shots, "front_*.bmp"))):
+        t = os.path.getmtime(path)
+        if t - last > 0.5:
+            bursts.append([])
+        bursts[-1].append(path)
+        last = t
+    burst = max(bursts, key=len)
+    if len(burst) < 10:
+        raise SystemExit(f"FAIL ({w}x{h}): no loading screen, only {len(burst)} frames in a row")
+    img = {"loading": load(burst[len(burst) // 2])}
     for name in ("menu", "scene", "still1", "still2", "nomap"):
         img[name] = load(os.path.join(shots, name + ".bmp"))
     return img
@@ -138,8 +148,9 @@ def main():
         same("scene", "the scene", (250, 150, 550, 420), "M", 0.8)
         same("scene", "the hero's panel", (0, 100, 40, 222), "L", 0.9)
         same("scene", "the minimap", (625, 20, 800, 160), "R", 0.8)
-        # The scene, without the panels.
-        a, b = (gray(wide[n])[250:430, 250:1030] for n in ("still1", "still2"))
+        # The scene right of the hero, who moves even when standing; without
+        # the panels. A camera moved by 2 pixels already comes below 0.9.
+        a, b = (gray(wide[n])[250:430, 700:1030] for n in ("still1", "still2"))
         expect(like(a, b) > 0.98, f"the camera stands still off the edges ({like(a, b):.3f})")
         a, b = (gray(wide[n])[20:190, W - 210:] for n in ("still2", "nomap"))
         expect(like(a, b) < 0.6, f"the minimap's button hides it ({like(a, b):.3f})")
