@@ -225,9 +225,9 @@ start it asks for the game folder: choose the `original` folder from
 Step 3, or wherever you keep your game files. It remembers the choice.
 
 **Check:** the game starts full screen, plays the two company logos (Esc
-skips them) and shows the main menu with **Wersja 0.1** in the bottom right
-corner. Cmd+F switches between full screen and a window. A new game begins
-with the intro video.
+skips them) and shows the main menu with **Wersja 1.06** and
+**Recomp: 0.1** in the bottom right corner. Cmd+F switches between full
+screen and a window. A new game begins with the intro video.
 
 ## Optional: Check the build
 
@@ -433,4 +433,4 @@ Used by the project's automated checks. Leave them unset when playing.
 | `test_input_follow` | `0` | `0`, `1` | `1`: keeps reading `test_input` as it grows, for driving the game step by step. |
 | `test_focus` | off | `lost,regained` (seconds) | Makes the window lose focus and get it back at those times. |
 | `test_stall` | off | `at,length` (seconds) | Stalls the game at that time, for that long. |
-| `original_version` | `0` | `0`, `1` | `1`: the main menu shows the original "Wersja 1.06" instead of this build's version. |
+| `original_version` | `0` | `0`, `1` | `1`: the main menu shows only the original "Wersja 1.06", without this build's version. |

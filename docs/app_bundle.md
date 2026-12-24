@@ -8,13 +8,13 @@ only). It is shown by `evilislands --version`, in the startup log line
 (`starting Evil Islands 0.1 from ...`), in the app's `Info.plist`
 (`CFBundleShortVersionString`, `CFBundleVersion`) and in the main menu.
 
-The menu's "Wersja 1.06" is a string in the game's `res/texts.res` (a 16-byte
-NUL-padded slot at file offset 0x88D90). `src/version_patch.cpp` verifies
-that exactly one such string exists, writes a patched copy to the install
-overlay (`<data dir>/install/res/texts.res`, which the runtime reads before
-the game folder; the user's `original/` is never touched), and stops the
-start with an error if the bytes are not as expected or the text does not
-fit. `tools/check_version.py` checks the result.
+The menu's "Wersja 1.06" is the entry `string version_name` of the game's
+archive `res/texts.res`. `src/version_patch.cpp` verifies its text, adds the
+line "Recomp: 0.1" below it (the longer text goes to the end of the file and
+the entry points there), writes the patched copy to the install overlay
+(`<data dir>/install/res/texts.res`, which the runtime reads before the game
+folder; the user's `original/` is never touched), and stops the start with an
+error if the bytes are not as expected. `tools/check_version.py` checks the result.
 
 ## App bundle
 

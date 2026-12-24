@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,7 +21,7 @@
 namespace {
 const recomp::DeclareSettings kSettings{
     {"ORIGINAL_VERSION", "test", "0 | 1",
-     "1: the main menu shows the game's own version text instead of this build's."},
+     "1: the main menu shows only the game's own version text, without this build's."},
 };
 }  // namespace
 
@@ -53,42 +54,46 @@ bool PatchMenuVersion(const std::string& game_dir, std::string* err) {
     *err = "cannot read " + src;
     return false;
   }
-  // The menu label is the string "<word> 1.06\r\n" of res/texts.res, kept
-  // in a NUL-padded slot (the Polish release: "Wersja"). Only the known
-  // spellings are accepted.
-  static const char* const kWords[] = {"Wersja ", "Version ", "Versija "};
-  const std::string kOld = "1.06\r\n";
-  size_t at = std::string::npos;
-  std::string word;
-  int found = 0;
-  for (const char* w : kWords) {
-    std::string pat = std::string(w) + kOld;
-    for (size_t p = data.find(pat); p != std::string::npos; p = data.find(pat, p + 1)) {
-      // A whole string: preceded by NUL padding.
-      if (p > 0 && data[p - 1] == '\0') {
-        at = p;
-        word = w;
-        found++;
+  // The menu label is the entry "string version_name" of the archive, the string
+  // "<word> 1.06\r\n" (the Polish release: "Wersja"). Only the known
+  // spellings are accepted. .res layout: a header {magic, entry count, table
+  // offset, names size}, the data, a table of 22-byte entries, the names.
+  auto get32 = [&](size_t at) {
+    uint32_t v;
+    std::memcpy(&v, &data[at], 4);
+    return v;
+  };
+  constexpr size_t kHeaderSize = 16, kEntrySize = 22;
+  const std::string kName = "string version_name";
+  size_t entry = 0;  // the table entry's file offset
+  if (data.size() >= kHeaderSize && get32(0) == 0x019CE23C) {
+    const uint64_t count = get32(4), table = get32(8), names = table + count * kEntrySize;
+    if (names <= data.size()) {
+      for (uint64_t e = table; e < names && !entry; e += kEntrySize) {
+        uint16_t len;
+        std::memcpy(&len, &data[e + 16], 2);
+        const uint64_t name = names + get32(e + 18);
+        if (len == kName.size() && name + len <= data.size() && !data.compare(name, len, kName))
+          entry = e;
       }
     }
   }
-  if (found != 1) {
-    *err = "res/texts.res: expected exactly one version string \"Wersja 1.06\" (found " +
-           std::to_string(found) + "); the game files are not the release this patch knows";
+  std::string text;
+  if (entry) {
+    const uint64_t len = get32(entry + 4), at = get32(entry + 8);
+    if (at + len <= data.size()) text = data.substr(at, len);
+  }
+  if (text != "Wersja 1.06\r\n" && text != "Version 1.06\r\n" && text != "Versija 1.06\r\n") {
+    *err = "res/texts.res: no version string \"Wersja 1.06\"; "
+           "the game files are not the release this patch knows";
     return false;
   }
-  size_t old_len = word.size() + kOld.size();
-  size_t slot = old_len;  // the string plus the NUL padding after it
-  while (at + slot < data.size() && data[at + slot] == '\0') slot++;
-  std::string text = word + EI_VERSION + "\r\n";
-  if (text.size() >= slot) {
-    *err = std::string("version text \"") + text + "\" does not fit the " +
-           std::to_string(slot) + "-byte slot in res/texts.res";
-    return false;
-  }
+  // The longer text goes to the end of the file, and the entry points there.
+  text += "Recomp: " EI_VERSION "\r\n";
   std::string patched = data;
-  std::memset(&patched[at], 0, slot);
-  std::memcpy(&patched[at], text.data(), text.size());
+  const uint32_t place[2] = {uint32_t(text.size()), uint32_t(data.size())};
+  std::memcpy(&patched[entry + 4], place, sizeof place);
+  patched += text;
 
   std::string dir = DataDir() + "/install/res";
   MakeDirs(dir);

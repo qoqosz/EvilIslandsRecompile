@@ -25,7 +25,7 @@ Captured from this build at 1280×800 with the game's original textures
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/main_menu.jpg" alt="Main menu: the signpost menu on a 3D island, with a forest, a hut, a bridge and the label Wersja 0.1"></td>
+    <td width="50%"><img src="docs/screenshots/main_menu.jpg" alt="Main menu: the signpost menu on a 3D island, with a forest, a hut, a bridge and the labels Wersja 1.06 and Recomp: 0.1"></td>
     <td width="50%"><img src="docs/screenshots/gipath_peaks.jpg" alt="Gipath's far peaks in daylight: grassy cliffs, the hero's portrait, the quest log and the minimap"></td>
   </tr>
   <tr>

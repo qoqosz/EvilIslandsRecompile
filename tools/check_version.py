@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Regression check: the main menu shows the project version, not "1.06".
+"""Regression check: the main menu shows "Recomp: <version>" under the game's
+own "Wersja 1.06".
 
 Runs the game twice with a temporary data dir: once with the game's own text
-(EVILISLANDS_ORIGINAL_VERSION=1), once normally. The version label at the
-bottom right of the menu must differ, its right-aligned left edge moving
-the way the length changed ("Wersja 0.1" is shorter than "Wersja 1.06"); `--version` and the startup line must print the version in
-CMakeLists.txt, and the patched res/texts.res in the overlay must hold the
-text. EI_VERSION_SHOT=<path.png> keeps the screenshot.
+only (EVILISLANDS_ORIGINAL_VERSION=1), once normally. At the bottom right of
+the menu the first line must be the same in both, and the second line must be
+there only in the normal run; `--version` and the startup line must print the
+version in CMakeLists.txt, and the patched res/texts.res in the overlay must
+hold the text. EI_VERSION_SHOT=<path.png> keeps the screenshot.
 """
 import os
 import re
@@ -18,7 +19,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, os.environ.get("EI_BUILD_DIR", "build/release"))
-BOX = (660, 470, 800, 510)  # the label, in a 800x600 frame
+BOX = (660, 470, 800, 530)  # both lines of the label, in a 800x600 frame
+LINE2 = 502  # the second line starts below this row
 
 
 def project_version():
@@ -40,7 +42,6 @@ def load_bmp(path):
 def label_pixels(path):
     b, off, w, H, bpp, stride, topdown = load_bmp(path)
     l, t, r, bo = BOX
-    cols = []
     out = set()
     for y in range(t, min(bo, H)):
         row = off + (y if topdown else H - 1 - y) * stride
@@ -94,24 +95,22 @@ def main():
         if "starting Evil Islands %s from" % ver not in log:
             raise SystemExit("FAIL: startup line lacks the version")
         tex = open(os.path.join(td, "data", "evilislands", "install", "res", "texts.res"), "rb").read()
-        if b"Wersja %s\r\n" % ver.encode() not in tex or b"Wersja 1.06" in tex:
+        if b"Wersja 1.06\r\nRecomp: %s\r\n" % ver.encode() not in tex:
             raise SystemExit("FAIL: overlay texts.res not patched")
         b = label_pixels(patched)
-        if len(a) < 100 or len(b) < 100:
-            raise SystemExit("FAIL: no version label found (%d, %d pixels)" % (len(a), len(b)))
-        # right-aligned label: a longer text starts further left, a shorter
-        # one further right
-        la, lb = min(x for x, _ in a), min(x for x, _ in b)
-        d = len(ver) - len("1.06")
-        moved = lb < la if d > 0 else lb > la if d < 0 else True
-        if a == b or not moved:
-            raise SystemExit("FAIL: label unchanged or not %s (left edge %d vs %d)"
-                             % ("longer" if d > 0 else "shorter", la, lb))
+        a1, b1 = ({p for p in s if p[1] < LINE2} for s in (a, b))
+        a2, b2 = a - a1, b - b1
+        if len(a1) < 100 or a1 != b1:
+            raise SystemExit("FAIL: the game's own version line is missing or changed "
+                             "(%d, %d pixels, %d differ)" % (len(a1), len(b1), len(a1 ^ b1)))
+        if a2 or len(b2) < 100:
+            raise SystemExit("FAIL: second line: %d pixels without the patch, %d with it"
+                             % (len(a2), len(b2)))
         keep = os.environ.get("EI_VERSION_SHOT")
         if keep:
             subprocess.run(["sips", "-s", "format", "png", patched, "--out", keep],
                            capture_output=True)
-        print("OK: menu label left edge %d -> %d, version %s" % (la, lb, ver))
+        print("OK: menu shows the original version line and Recomp: %s below it" % ver)
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
