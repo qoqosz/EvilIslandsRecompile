@@ -173,6 +173,7 @@ lifted entry point.
 | `widescreen.cpp/.h` | Screens wider than 4:3 without stretching: a wider view, the UI in the middle, the game screen's side panels at the edges (figures, texts, tooltips, mouse), dialog backdrops, camp screens with black sides, edge scrolling. Its header comment explains the coordinates. |
 | `skill_reset.cpp` | "Resetuj umiejętności" on the skills screen: replaces `DrawSkillsPanel` (0x6261A0) and `PressSkillsPanel` (0x626920). |
 | `shadow_cache.cpp` | Object shadows redrawn only when they would look different; replaces `DrawShadow` (0x51CE60). Setting `SHADOW_CACHE`. |
+| `draw_depth.cpp` | Fixes a crash of the original game: NaN draw depths broke the draw-list sort; wraps `ListForDraw` (0x56A990). |
 | `terrain_shadow.cpp` | The terrain's self-shadowing ray (`TerrainShadowRay`, 0x6C92C0), native and exact. |
 | `fp/fp_matrix.cpp`, `fp/fp_frustum.cpp`, `fp/fp.h` | Native, bit-exact matrix multiply, quaternion to matrix, matrix-stack push and the frustum box test from `game.exe`. |
 | `tl/tl.h`, `tl/tl_run.cpp` | Native replacements of the hot `3dfpfpu.dll` vtable slots (9, 14, 18, 34, 35, 38, 40), and `Run`, which picks native or lifted code and implements the checked mode. |

@@ -48,3 +48,4 @@ replace 00603D00 DialogMouseMove
 replace 00622860 TradeListAt
 replace 00622D40 TradeGridAt
 replace 006159E0 TradeFrame
+replace 0056A990 ListForDraw        # src/draw_depth.cpp

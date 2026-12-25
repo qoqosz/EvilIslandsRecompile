@@ -484,6 +484,14 @@
   now matches on the pixel's bits only: at 16 bits 0xFFFFFF never matched
   white. Check: `tools/check_credits.py`, ctest `rtf`.
 
+- Crash after loading a save (2026-12-25, the user's "cyklop2", about one
+  load in 8): a bug of the original game. 0x56A990 computes the draw depth
+  (+0x30) only for objects on screen; off-screen shadow casters are listed
+  with stale heap content, and a NaN there makes the std::sort of the list
+  run off its array (comparator 0x574300). `src/draw_depth.cpp` clears NaN
+  depths before the lists are filled. 30 loads after the fix: no crash. No
+  automated check (it needs that save).
+
 ## Known issues
 - Run the game checks one at a time: with several games open at once
   check_spells_save and check_hero_move get too few screenshots and fail
