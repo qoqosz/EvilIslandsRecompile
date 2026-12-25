@@ -492,6 +492,14 @@
   depths before the lists are filled. 30 loads after the fix: no crash. No
   automated check (it needs that save).
 
+- Wide screens (2026-12-25, the user's "jaszczur"): no sword cursor over an
+  enemy. The screens hand the scene the UI's mouse x, which is relative to
+  the 4:3 rectangle, but the scene is looked up in screen pixels, so
+  everything under the mouse (objects, ground, the units in a dragged frame)
+  was off by the side margin, as was the frame itself. `src/widescreen.cpp`
+  moves x back for 0x56C350, 0x5659D0, 0x565790, 0x5656A0 and the frame's
+  draw. Check: check_widescreen (frame and walk target).
+
 ## Known issues
 - Run the game checks one at a time: with several games open at once
   check_spells_save and check_hero_move get too few screenshots and fail

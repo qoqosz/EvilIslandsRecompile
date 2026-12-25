@@ -49,3 +49,8 @@ replace 00622860 TradeListAt
 replace 00622D40 TradeGridAt
 replace 006159E0 TradeFrame
 replace 0056A990 ListForDraw        # src/draw_depth.cpp
+replace 0056C350 GroundAtPoint      # src/widescreen.cpp, as the next three
+replace 005659D0 ObjectAtPoint
+replace 00565790 ObjectAtPoint2
+replace 005656A0 UnitsInRect
+replace 005041F0 DrawRectangle

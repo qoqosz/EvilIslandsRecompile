@@ -9,11 +9,13 @@ of the size, so the 4:3 picture scaled by 3/4 must be found in the wide one:
   - the hero's panel at the left edge, the minimap at the right one;
   - with the mouse in the strip a wide screen adds, the camera stands still
     (its edges scroll, not the 4:3 picture's), and the minimap's button at its
-    new place hides the minimap.
+    new place hides the minimap;
+  - the frame dragged to select units is drawn where the mouse drags it, and
+    the ground clicked is the ground under the mouse.
 
 Works in a temp data dir, never the user's. Uses the frozen set of
 check_village.py, <data dir>/checks/village (outside git); skipped (exit 0)
-when it is missing. EI_WIDE_KEEP=<dir> keeps the screenshots. ~50 s.
+when it is missing. EI_WIDE_KEEP=<dir> keeps the screenshots. ~60 s.
 """
 import glob
 import os
@@ -31,6 +33,8 @@ from check_scene_render import BUILD, ROOT  # noqa: E402
 from check_shadows import FROZEN  # noqa: E402
 
 W, H = 1280, 720
+DRAG = ((250, 330), (330, 400))  # the frame dragged, in the UI's 800x600
+WALK = (675, 378)                # the ground clicked
 FIT = H * 4 // 3               # the 4:3 picture's width in the wide one
 OFF = (W - FIT) // 2
 
@@ -49,7 +53,9 @@ def route(w, h):
             go(10.0, 200, 550), "10.3 click left 0.5",   # OK
             go(16.0, 400, 330), "17.0 shot scene",
             go(17.2, 760, 300, "R"), "17.7 shot still1", "19.2 shot still2",
-            go(19.4, 792, 14, "R"), "19.7 click left 0.2", "21.0 shot nomap"]
+            go(19.4, 792, 14, "R"), "19.7 click left 0.2", "21.0 shot nomap",
+            go(21.2, *DRAG[0]), "21.5 click left 1.5", go(21.8, *DRAG[1]), "22.5 shot drag",
+            go(23.5, *WALK), "24.0 click left 0.2", "24.6 shot walk"]
 
 
 def run(td, w, h):
@@ -73,7 +79,7 @@ def run(td, w, h):
                             cwd=BUILD, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         t0 = time.time()
-        while time.time() - t0 < 30 and not os.path.exists(os.path.join(shots, "nomap.bmp")):
+        while time.time() - t0 < 35 and not os.path.exists(os.path.join(shots, "walk.bmp")):
             if proc.poll() is not None:
                 raise SystemExit(f"FAIL ({w}x{h}): the game exited with {proc.returncode}")
             time.sleep(0.2)
@@ -100,7 +106,7 @@ def run(td, w, h):
     if len(burst) < 10:
         raise SystemExit(f"FAIL ({w}x{h}): no loading screen, only {len(burst)} frames in a row")
     img = {"loading": load(burst[len(burst) // 2])}
-    for name in ("menu", "scene", "still1", "still2", "nomap"):
+    for name in ("menu", "scene", "still1", "still2", "nomap", "drag", "walk"):
         img[name] = load(os.path.join(shots, name + ".bmp"))
     return img
 
@@ -154,6 +160,23 @@ def main():
         expect(like(a, b) > 0.98, f"the camera stands still off the edges ({like(a, b):.3f})")
         a, b = (gray(wide[n])[20:190, W - 210:] for n in ("still2", "nomap"))
         expect(like(a, b) < 0.6, f"the minimap's button hides it ({like(a, b):.3f})")
+
+        def at(x, y):
+            return round(OFF + x * H / 600), round(y * H / 600)
+        # The frame's upright sides are light lines, a pixel wide.
+        (x0, y0), (x1, y1) = (at(*p) for p in DRAG)
+        pic = gray(wide["drag"])[y0 + 3:y1 - 3]
+        lines = [float(np.median(pic[:, x - 2:x + 3].max(axis=1))) for x in (x0, x1)]
+        expect(min(lines) > 150, f"the dragged frame is at the mouse ({lines})")
+        # The bright green ring of where the hero walks to is around the click.
+        x, y = at(*WALK)
+        r, g, b = np.moveaxis(np.asarray(wide["walk"], int)[y - 60:y + 60, x - 150:x + 150], 2, 0)
+        ys, xs = np.nonzero((g > 140) & (g > r + 50) & (g > b + 50))
+        ring = xs >= 0
+        if len(xs):  # the dots of the way to it are left of it
+            ring = xs > xs.max() - 60
+        off = abs(float(xs[ring].max() + xs[ring].min()) / 2 - 150) if len(xs) else None
+        expect(off is not None and off < 30, f"the ground clicked is under the mouse (off by {off} px)")
     finally:
         keep = os.environ.get("EI_WIDE_KEEP")
         if keep:

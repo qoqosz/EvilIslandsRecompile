@@ -11,8 +11,8 @@
 // as the screen's (+0; +4 is the height). Its pixels are then relative to the
 // rectangle: they are moved where they meet the screen, which is in the blits
 // of its text surfaces, the clears and the mouse messages. A mouse position
-// left of the rectangle is negative, and the game's own arithmetic still
-// finds what is under it in the world.
+// left of the rectangle is negative. Looking for what is under it in the
+// world is by the screen's own pixels again, as the camera draws there.
 //
 // The panels of the game screen stand at the screen's edges, not at the
 // rectangle's: those of its left and right side have an anchor, how far they
@@ -55,6 +55,11 @@ void f_006462A0_lifted(::recomp::Ctx& c);
 void f_0065E580_lifted(::recomp::Ctx& c);
 void f_005E6D90_lifted(::recomp::Ctx& c);
 void f_005EB210_lifted(::recomp::Ctx& c);
+void f_0056C350_lifted(::recomp::Ctx& c);
+void f_005659D0_lifted(::recomp::Ctx& c);
+void f_00565790_lifted(::recomp::Ctx& c);
+void f_005656A0_lifted(::recomp::Ctx& c);
+void f_005041F0_lifted(::recomp::Ctx& c);
 void f_00639D60_lifted(::recomp::Ctx& c);
 void f_006159E0_lifted(::recomp::Ctx& c);
 void f_00603D00_lifted(::recomp::Ctx& c);
@@ -95,6 +100,14 @@ void Shift(uint32_t va, int by) { Wr32(va, Rd32(va) + uint32_t(by)); }
 void Mouse(Ctx& c, void (*lifted)(Ctx&), int x_arg) {
   Shift(c.esp + 4 + 4 * uint32_t(x_arg), -g_offset);
   lifted(c);
+}
+
+// Runs a query of the scene with the UI's x coordinates, the first `n` of
+// `at`, `step` apart, moved to the screen's for the time of the call.
+void InScene(Ctx& c, void (*lifted)(Ctx&), uint32_t at, int n = 1, uint32_t step = 0) {
+  for (int i = 0; i < n; ++i) Shift(at + i * step, g_offset);
+  lifted(c);
+  for (int i = 0; i < n; ++i) Shift(at + i * step, -g_offset);
 }
 
 // The panels of the game screen by their vtables; the others (the party, the
@@ -384,6 +397,22 @@ void f_0062C9C0(Ctx& c) {
   DrawCampScreen(c, [](Ctx& c) { WithMouse(c, f_0062C9C0_lifted); });
 }
 void f_0062EE30(Ctx& c) { WithMouse(c, f_0062EE30_lifted); }
+
+// What is under the mouse in the world (thiscall on the scene), all asked by
+// the screens with the positions of their mouse messages: the point of the
+// ground (out, x, y), the object (a point, at each of the two) and the units
+// in a dragged rectangle (rectangle, list).
+void f_0056C350(Ctx& c) { InScene(c, f_0056C350_lifted, c.esp + 8); }
+void f_005659D0(Ctx& c) { InScene(c, f_005659D0_lifted, Rd32(c.esp + 4)); }
+void f_00565790(Ctx& c) { InScene(c, f_00565790_lifted, Rd32(c.esp + 4)); }
+void f_005656A0(Ctx& c) { InScene(c, f_005656A0_lifted, Rd32(c.esp + 4), 2, 8); }
+
+// Draws a rectangle (thiscall: x1, y1, x2, y2, alpha, flag). At this call it
+// is the one being dragged to select units, in the UI's pixels.
+void f_005041F0(Ctx& c) {
+  if (Rd32(c.esp) != 0x636066) return f_005041F0_lifted(c);
+  InScene(c, f_005041F0_lifted, c.esp + 4, 2, 8);
+}
 
 // The camera's mouse move (thiscall: keys, x, y): at the screen's edges it
 // scrolls. +0x04 the UI, +0x14 the last x, +0x1C whether the mouse is turning
