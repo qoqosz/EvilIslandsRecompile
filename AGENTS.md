@@ -323,7 +323,8 @@ run `tools/build_ffmpeg.sh`, reconfigure, test, `git add ffmpeg`.
   `check_keymap`, `check_host_cursor`, `check_responsive`, `check_version`,
   `check_save_name`, `check_hd_textures`, `check_skill_reset`,
   `check_shadows`, `check_antialias`, `check_color32`, `check_fp_native`,
-  `check_options`, `check_movies`, `check_credits`, `check_widescreen`; and `check_app_bundle` when the `.app`
+  `check_options`, `check_movies`, `check_credits`, `check_widescreen`,
+  `check_portrait`; and `check_app_bundle` when the `.app`
   exists. `--no-game` runs only the instant ones.
 - Run game checks one at a time; several games at once starve each other
   of frames and fail screenshot checks.

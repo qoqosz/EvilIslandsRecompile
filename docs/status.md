@@ -500,6 +500,13 @@
   moves x back for 0x56C350, 0x5659D0, 0x565790, 0x5656A0 and the frame's
   draw. Check: check_widescreen (frame and walk target).
 
+- Wide screens (2026-12-26, the user's "glowa off"): the head of the orc
+  female in the hero's panel hung beside her body. The camera has two stacks
+  of matrices: +0x1C (to the screen) for the parts of a model that are all in
+  the view, +0x24 (to clip space) for those that cross its edges. Only the
+  first was moved with the panel, and her hair is above the screen.
+  `src/widescreen.cpp` moves both. Check: check_portrait.
+
 ## Known issues
 - Run the game checks one at a time: with several games open at once
   check_spells_save and check_hero_move get too few screenshots and fail

@@ -41,7 +41,7 @@ if [ "$GAME" = 1 ]; then
            check_version check_save_name check_hd_textures \
            check_skill_reset check_shadows check_antialias \
            check_color32 check_fp_native check_options check_movies \
-           check_credits check_widescreen; do
+           check_credits check_widescreen check_portrait; do
     run "$PY" "tools/$c.py"
   done
 fi

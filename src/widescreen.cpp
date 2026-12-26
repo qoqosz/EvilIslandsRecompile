@@ -86,8 +86,13 @@ int g_width = 0;   // the screen's, once the UI exists
 int g_offset = 0;  // of the 4:3 rectangle from the screen's left edge
 int g_anchor = 0;      // of the panel at work, in pixels
 bool g_whole = false;  // a surface for the whole screen is being made or placed
-uint32_t g_moved = 0;  // the matrix DrawModelsWith changed, and what it was
-float g_plain[16];
+// The camera's stacks of matrices: +0x1C to the screen, for what is all in the
+// view; +0x24 to clip space, for what crosses its edges (0x4E9010) and for the
+// test which of the two it is (0x4F16A0). Their counts follow them.
+constexpr uint32_t kStacks[2] = {0x1C, 0x24};
+bool g_moved = false;  // DrawModelsWith changed their tops
+uint32_t g_tops[2];    // where these are, and what they were
+float g_plain[2][16];
 std::unordered_map<uint32_t, int> g_tips;  // the anchors of the tooltips
 
 // A text surface: +0x04 its UI, +0x24 its rectangle.
@@ -179,25 +184,27 @@ float AnchorSlope() {
   return float(g_anchor) / float(g_width - 2 * g_offset) * 2 * 0.48157462f;
 }
 
-// Makes x += k z in a matrix (row-major, for column vectors) before the rest
-// of it, for the time of the call. The camera's stack of matrices to the
-// screen: +0x1C, +0x20 of them.
+// Makes x += k z in the camera's matrices (row-major, for column vectors)
+// before the rest of them, for the time of the call.
 void DrawModelsWith(Ctx& c, int anchor, uint32_t viewer, void (*lifted)(Ctx&)) {
-  const uint32_t camera = Rd32(viewer + 8), count = Rd32(camera + 0x20);
-  if (!anchor || g_anchor || !count) return With(c, anchor, lifted);
-  const uint32_t top = Rd32(camera + 0x1C) + 64 * (count - 1);
+  const uint32_t camera = Rd32(viewer + 8);
+  if (!anchor || g_anchor || !Rd32(camera + kStacks[0] + 4) || !Rd32(camera + kStacks[1] + 4))
+    return With(c, anchor, lifted);
   const int was = g_anchor;
   g_anchor = anchor;
   const float k = AnchorSlope();
-  std::memcpy(g_plain, GPtr(top), sizeof g_plain);
-  float m[16];
-  std::memcpy(m, g_plain, sizeof m);
-  for (int r = 0; r < 4; ++r) m[4 * r + 2] += k * m[4 * r];
-  std::memcpy(GPtr(top), m, sizeof m);
-  g_moved = top;
+  for (int i = 0; i < 2; ++i) {
+    g_tops[i] = Rd32(camera + kStacks[i]) + 64 * (Rd32(camera + kStacks[i] + 4) - 1);
+    std::memcpy(g_plain[i], GPtr(g_tops[i]), sizeof g_plain[i]);
+    float m[16];
+    std::memcpy(m, g_plain[i], sizeof m);
+    for (int r = 0; r < 4; ++r) m[4 * r + 2] += k * m[4 * r];
+    std::memcpy(GPtr(g_tops[i]), m, sizeof m);
+  }
+  g_moved = true;
   lifted(c);
-  g_moved = 0;
-  std::memcpy(GPtr(top), g_plain, sizeof g_plain);
+  g_moved = false;
+  for (int i = 0; i < 2; ++i) std::memcpy(GPtr(g_tops[i]), g_plain[i], sizeof g_plain[i]);
   g_anchor = was;
 }
 
@@ -345,10 +352,10 @@ void f_005FECC0(Ctx& c) { With(c, Anchor(c.ecx), f_005FECC0_lifted); }
 void f_005E6D90(Ctx& c) {
   if (!g_anchor) return f_005E6D90_lifted(c);
   const uint32_t at = c.ecx + 0x1C;
-  float moved[16];
-  if (g_moved) {
-    std::memcpy(moved, GPtr(g_moved), sizeof moved);
-    std::memcpy(GPtr(g_moved), g_plain, sizeof g_plain);
+  float moved[2][16];
+  for (int i = 0; g_moved && i < 2; ++i) {
+    std::memcpy(moved[i], GPtr(g_tops[i]), sizeof moved[i]);
+    std::memcpy(GPtr(g_tops[i]), g_plain[i], sizeof g_plain[i]);
   }
   float x, z;
   std::memcpy(&x, GPtr(at), 4);
@@ -357,7 +364,7 @@ void f_005E6D90(Ctx& c) {
   std::memcpy(GPtr(at), &to, 4);
   f_005E6D90_lifted(c);
   std::memcpy(GPtr(at), &x, 4);
-  if (g_moved) std::memcpy(GPtr(g_moved), moved, sizeof moved);
+  for (int i = 0; g_moved && i < 2; ++i) std::memcpy(GPtr(g_tops[i]), moved[i], sizeof moved[i]);
 }
 // The mouse: over which of the panel's parts it is, for their tooltips; the
 // part at a point; whether a point is in the panel.
