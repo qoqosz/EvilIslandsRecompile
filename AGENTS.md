@@ -85,7 +85,7 @@ game's UI text is Polish (menu: NOWA GRA, WCZYTAJ GRĘ, OPCJE, WYJŚCIE).
 
 | Path | In git | What it is |
 |---|---|---|
-| `CMakeLists.txt` | yes | Top-level build: adds SwARc as a subdirectory, the lifted objects (`ei_lifted`), the `evilislands` executable, the `app` and `dmg` targets. The project version lives here (`project(... VERSION 0.1)`). |
+| `CMakeLists.txt` | yes | Top-level build: adds SwARc as a subdirectory, the lifted objects (`ei_lifted`), the `evilislands` executable, the `app` and `dmg` targets. The project version lives here (`project(... VERSION 0.2)`). |
 | `CMakePresets.json` | yes | `debug` (-O0 -g) and `release` (RelWithDebInfo) into `build/<preset>`; build presets `app` and `dmg`. Sets `RECOMP_LLVM_ROOT=/opt/homebrew/opt/llvm@22`. |
 | `game.manifest` | yes | Lift overrides for `game.exe` (native replacements in `src/`). |
 | `lifter.manifest` | yes | Lift overrides read for `2dintmmx.dll` (currently none). |
@@ -165,7 +165,7 @@ lifted entry point.
 |---|---|
 | `main.cpp` | Entry point. `--version`, `--dump-hle` (handler table for `check_hle_abi.py`), `--settings`. Builds the `GameConfig` (paths, registry, display modes, fullscreen, cursor and movie hooks, lifted DLLs), provisions `drive_c`, patches the version label, sets up HD textures, calls `RunProcess`. |
 | `game_dir.cpp/.h` | Finds the game folder (argument, `GAME_DIR` setting, the remembered folder, `Evil Islands` or `original` next to the app, the source tree's `original/`, else a folder picker) and the per-user data dir (`~/Library/Application Support/evilislands`, or `$XDG_DATA_HOME/evilislands`). Start-up error dialogs. |
-| `version_patch.cpp/.h` | Adds "Recomp: 0.1" (`EI_VERSION`) under the original "Wersja 1.06" in the main menu, through a patched copy of `res/texts.res` in the install overlay. |
+| `version_patch.cpp/.h` | Adds "Recomp: 0.2" (`EI_VERSION`) under the original "Wersja 1.06" in the main menu, through a patched copy of `res/texts.res` in the install overlay. |
 | `ei_version.h.in` | Generated header: version and git hash (`-dirty` with uncommitted changes) for the label and crash reports. |
 | `hd_textures.cpp/.h` | Optional HD Lands pack: merges `<game>/hd/{textures,objtextures}.res` with the game's own into `<data dir>/hd/textures.res` and links it into the overlay. Setting `HD_TEXTURES` = off, terrain or on. |
 | `ei_cursor.cpp/.h`, `ei_cursor_pixels.h` | Shows the game's cursor images with the host (OS) cursor, so the pointer moves at display rate; replaces `DrawCursor` (0x5E54A0). The pixel rule is unit-tested by `tools/test_ei_cursor.py`. |

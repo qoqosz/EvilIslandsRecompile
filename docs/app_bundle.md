@@ -5,12 +5,12 @@
 The project version is `project(EvilIslands VERSION ...)` in `CMakeLists.txt`
 (the one place). CMake turns it into `ei_version.h` (`EI_VERSION`, build dir
 only). It is shown by `evilislands --version`, in the startup log line
-(`starting Evil Islands 0.1 from ...`), in the app's `Info.plist`
+(`starting Evil Islands 0.2 from ...`), in the app's `Info.plist`
 (`CFBundleShortVersionString`, `CFBundleVersion`) and in the main menu.
 
 The menu's "Wersja 1.06" is the entry `string version_name` of the game's
 archive `res/texts.res`. `src/version_patch.cpp` verifies its text, adds the
-line "Recomp: 0.1" below it (the longer text goes to the end of the file and
+line "Recomp: 0.2" below it (the longer text goes to the end of the file and
 the entry points there), writes the patched copy to the install overlay
 (`<data dir>/install/res/texts.res`, which the runtime reads before the game
 folder; the user's `original/` is never touched), and stops the start with an

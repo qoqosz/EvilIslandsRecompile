@@ -199,7 +199,7 @@ cmake --build --preset release
 ```
 
 **Check:** `build/release/evilislands --version` prints the version, e.g.
-`evilislands 0.1`.
+`evilislands 0.2`.
 
 ## Step 8: Play
 
@@ -226,7 +226,7 @@ Step 3, or wherever you keep your game files. It remembers the choice.
 
 **Check:** the game starts full screen, plays the two company logos (Esc
 skips them) and shows the main menu with **Wersja 1.06** and
-**Recomp: 0.1** in the bottom right corner. Cmd+F switches between full
+**Recomp: 0.2** in the bottom right corner. Cmd+F switches between full
 screen and a window. A new game begins with the intro video.
 
 ## Optional: Check the build
