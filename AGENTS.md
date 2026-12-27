@@ -174,6 +174,7 @@ lifted entry point.
 | `skill_reset.cpp` | "Resetuj umiejętności" on the skills screen: replaces `DrawSkillsPanel` (0x6261A0) and `PressSkillsPanel` (0x626920). |
 | `shadow_cache.cpp` | Object shadows redrawn only when they would look different; replaces `DrawShadow` (0x51CE60). Setting `SHADOW_CACHE`. |
 | `draw_depth.cpp` | Fixes a crash of the original game: NaN draw depths broke the draw-list sort; wraps `ListForDraw` (0x56A990). |
+| `spell_slot_item.cpp` | Fixes a bug of the original game: a wand among a hero's spells was copied to the inventory on every press; replaces `RemoveQuickItem` (0x660C30). |
 | `terrain_shadow.cpp` | The terrain's self-shadowing ray (`TerrainShadowRay`, 0x6C92C0), native and exact. |
 | `fp/fp_matrix.cpp`, `fp/fp_frustum.cpp`, `fp/fp.h` | Native, bit-exact matrix multiply, quaternion to matrix, matrix-stack push and the frustum box test from `game.exe`. |
 | `tl/tl.h`, `tl/tl_run.cpp` | Native replacements of the hot `3dfpfpu.dll` vtable slots (9, 14, 18, 34, 35, 38, 40), and `Run`, which picks native or lifted code and implements the checked mode. |
@@ -322,6 +323,7 @@ run `tools/build_ffmpeg.sh`, reconfigure, test, `git add ffmpeg`.
   `check_spells_save`, `check_camera_volume`, `check_text_descenders`,
   `check_keymap`, `check_host_cursor`, `check_responsive`, `check_version`,
   `check_save_name`, `check_hd_textures`, `check_skill_reset`,
+  `check_spell_slot_wand`,
   `check_shadows`, `check_antialias`, `check_color32`, `check_fp_native`,
   `check_options`, `check_movies`, `check_credits`, `check_widescreen`,
   `check_portrait`; and `check_app_bundle` when the `.app`

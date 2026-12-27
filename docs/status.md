@@ -492,6 +492,17 @@
   depths before the lists are filled. 30 loads after the fix: no crash. No
   automated check (it needs that save).
 
+- Endless copies of a wand (2026-12-27, the user's "duplikaty"): GoGo's
+  goblin doll sat among the hero's spells (record list +0x760), and each
+  press on it on the skills screen added one to the inventory and left it
+  there. In the original's code, taking off (0x60FE40) adds the copy first,
+  then looks for a wand only among the quick items (+0x740, 0x660C30) and
+  removes nothing if it is not there. `src/spell_slot_item.cpp` then removes
+  it from the spells. Copies already made stay in their saves. Open: what
+  put the doll there (in the user's saves it appears between save7 and the
+  autosave savec; no map script or code path that was read does it). Check:
+  `tools/check_spell_slot_wand.py` (needs a frozen save).
+
 - Wide screens (2026-12-25, the user's "jaszczur"): no sword cursor over an
   enemy. The screens hand the scene the UI's mouse x, which is relative to
   the 4:3 rectangle, but the scene is looked up in screen pixels, so
