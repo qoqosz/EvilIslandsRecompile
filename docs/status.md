@@ -518,6 +518,15 @@
   first was moved with the panel, and her hair is above the screen.
   `src/widescreen.cpp` moves both. Check: check_portrait.
 
+- Map loads (2026-12-28): the second island's take longer (2.0-2.2 s for a
+  save, against 1.4-1.8 s for the first island's larger zones; 2.9 s for the
+  first entry into gz13k) because of its maps, not of later changes (the
+  build of 2026-12-22 takes as long). `src/fp/fp_object_cells.cpp` replaces
+  0x5B6A80, which finds the path-finding cells under each object: 224 -> 46 ms
+  in a load of gz11k, the whole load 6-8% shorter. The rest is spread over
+  many functions. It runs with the x87 at 0x027F there, not 0x0E7F. Check:
+  check_fp_native ("object cells").
+
 ## Known issues
 - Run the game checks one at a time: with several games open at once
   check_spells_save and check_hero_move get too few screenshots and fail

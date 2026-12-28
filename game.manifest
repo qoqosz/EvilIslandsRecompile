@@ -55,3 +55,4 @@ replace 005659D0 ObjectAtPoint
 replace 00565790 ObjectAtPoint2
 replace 005656A0 UnitsInRect
 replace 005041F0 DrawRectangle
+replace 005B6A80 ObjectCells        # src/fp/fp_object_cells.cpp

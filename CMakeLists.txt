@@ -57,7 +57,7 @@ target_link_libraries(recomp_dmusic PRIVATE recomp_win32)
 
 # Native replacements of the software T&L (src/tl/tl.h): exact only without
 # FMA contraction or fast-math.
-set(EI_TL_SOURCES src/terrain_shadow.cpp src/fp/fp_frustum.cpp src/fp/fp_matrix.cpp src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
+set(EI_TL_SOURCES src/terrain_shadow.cpp src/fp/fp_frustum.cpp src/fp/fp_matrix.cpp src/fp/fp_object_cells.cpp src/tl/tl_run.cpp src/tl/tl_transform.cpp src/tl/tl_slot18.cpp src/tl/tl_slot34.cpp src/tl/tl_slot35.cpp src/tl/tl_slot38.cpp src/tl/tl_slot40.cpp src/tl/tl_slot9.cpp)
 set_source_files_properties(${EI_TL_SOURCES} PROPERTIES COMPILE_OPTIONS "${RECOMP_X87_FP_FLAGS}")
 
 # The commit the build was configured from (crash reports print it; "-dirty"

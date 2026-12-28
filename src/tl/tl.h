@@ -77,4 +77,14 @@ struct Region {
 void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites,
          uint16_t cw = 0x027F);
 
+// For a replacement Run cannot check (its writes are not a few known
+// regions): whether native code may run (switched on, x87 in mode `cw`),
+// whether to compare, and the comparison's bookkeeping. CheckedCall counts a
+// compared call, CheckedDiffers reports a difference in the last one.
+bool Native(const Ctx& c, uint16_t cw);
+bool Checking();
+void CheckedCall(const char* name);
+void CheckedDiffers(const char* name, const char* what, uint32_t at, uint32_t native,
+                    uint32_t lifted);
+
 }  // namespace recomp::tl

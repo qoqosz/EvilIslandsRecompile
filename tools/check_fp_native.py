@@ -5,8 +5,8 @@ the lifted code's results bit for bit.
 Loads the quicksave before the village gate with EVILISLANDS_TL_CHECK=1, which
 runs every native replacement and the lifted function it replaces on the same
 state and reports any difference in what the call writes, in the registers
-and in the x87 status. Requires at least 1024 calls of each of the replaced
-functions below and no mismatch.
+and in the x87 status. Requires at least 1024 calls (MIN_CALLS: fewer) of each
+of the replaced functions below and no mismatch.
 
 Works in a temp data dir, never the user's. Uses the frozen set of
 check_village.py, <data dir>/checks/village (outside git); skipped (exit 0)
@@ -33,7 +33,9 @@ ROUTE = [
 END = 30
 NAMES = ["frustum box 4F16A0", "matrix multiply 4D9880", "matrix stack push 4D9B80",
          "quaternion to matrix 4D9AA0", "slot9 TransformSoaOutcode", "slot18 TransformOutcode",
-         "slot38 LerpVertex", "slot40 LightVertices"]
+         "slot38 LerpVertex", "slot40 LightVertices", "object cells 5B6A80"]
+# Runs once per object while the map loads: this small one has fewer than 1024.
+MIN_CALLS = {"object cells 5B6A80": 512}
 
 
 def main():
@@ -71,7 +73,7 @@ def main():
     for name, n in re.findall(r"tl check: (.*?): (\d+) calls, \d+ mismatches", text):
         calls[name] = max(calls.get(name, 0), int(n))
     for n in NAMES:
-        if calls.get(n, 0) < 1024:
+        if calls.get(n, 0) < MIN_CALLS.get(n, 1024):
             sys.exit(f"FAIL: {n}: only {calls.get(n, 0)} calls checked")
     if bad:
         sys.exit("FAIL: mismatches in " + ", ".join(sorted(set(bad))))

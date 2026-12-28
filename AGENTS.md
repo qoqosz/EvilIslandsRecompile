@@ -177,6 +177,7 @@ lifted entry point.
 | `spell_slot_item.cpp` | Fixes a bug of the original game: a wand among a hero's spells was copied to the inventory on every press; replaces `RemoveQuickItem` (0x660C30). |
 | `terrain_shadow.cpp` | The terrain's self-shadowing ray (`TerrainShadowRay`, 0x6C92C0), native and exact. |
 | `fp/fp_matrix.cpp`, `fp/fp_frustum.cpp`, `fp/fp.h` | Native, bit-exact matrix multiply, quaternion to matrix, matrix-stack push and the frustum box test from `game.exe`. |
+| `fp/fp_object_cells.cpp` | The map cells an object stands on (`ObjectCells`, 0x5B6A80), native and exact: part of every map load. |
 | `tl/tl.h`, `tl/tl_run.cpp` | Native replacements of the hot `3dfpfpu.dll` vtable slots (9, 14, 18, 34, 35, 38, 40), and `Run`, which picks native or lifted code and implements the checked mode. |
 | `tl/tl_slot*.cpp`, `tl/tl_transform.cpp` | One file per replaced T&L loop. |
 

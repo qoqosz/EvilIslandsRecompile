@@ -70,15 +70,22 @@ void Report(const char* name, uint64_t call, const char* what, uint32_t at, uint
                name, call, what, at, native, double(fn), lifted, double(fl));
 }
 
-void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes,
-             int nwrites) {
+// Counts a compared call.
+Stats& NewCall(const char* name) {
   Stats& st = AllStats()[name];  // made before PrintStats is registered: destroyed after it runs
   static bool registered = (std::atexit(PrintStats), true);
   (void)registered;
   const uint64_t call = st.calls++;
-  if ((call & (call - 1)) == 0 && call >= 1024)  // progress: at 1024, 2048, 4096, ...
+  if ((call & (call - 1)) == 0 && call >= 64)  // progress: at 64, 128, 256, ...
     std::fprintf(stderr, "tl check: %s: %" PRIu64 " calls, %" PRIu64 " mismatches so far\n", name,
                  call, st.mismatches);
+  return st;
+}
+
+void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes,
+             int nwrites) {
+  Stats& st = NewCall(name);
+  const uint64_t call = st.calls - 1;
   std::vector<std::vector<uint8_t>> before(static_cast<size_t>(nwrites)), after(static_cast<size_t>(nwrites));
   for (int i = 0; i < nwrites; i++)
     before[i].assign(g_guest_base + writes[i].addr,
@@ -122,13 +129,29 @@ void Checked(Ctx& c, const char* name, Fn native, Fn lifted, const Region* write
 
 }  // namespace
 
+bool Native(const Ctx& c, uint16_t cw) {
+  static const bool on = EnvFlag("TL_NATIVE", true);
+  // The guest's own mode (tl.h); anything else is the lifted body's.
+  return on && c.fpu.cw == cw;
+}
+
+bool Checking() {
+  static const bool check = EnvFlag("TL_CHECK", false);
+  return check;
+}
+
+void CheckedCall(const char* name) { NewCall(name); }
+
+void CheckedDiffers(const char* name, const char* what, uint32_t at, uint32_t native,
+                    uint32_t lifted) {
+  Stats& st = AllStats()[name];
+  if (st.mismatches++ < 20) Report(name, st.calls - 1, what, at, native, lifted);
+}
+
 void Run(Ctx& c, const char* name, Fn native, Fn lifted, const Region* writes, int nwrites,
          uint16_t cw) {
-  static const bool on = EnvFlag("TL_NATIVE", true);
-  static const bool check = EnvFlag("TL_CHECK", false);
-  // The guest's own mode (tl.h); anything else is the lifted body's.
-  if (!on || c.fpu.cw != cw) return lifted(c);
-  if (check) return Checked(c, name, native, lifted, writes, nwrites);
+  if (!Native(c, cw)) return lifted(c);
+  if (Checking()) return Checked(c, name, native, lifted, writes, nwrites);
   native(c);
 }
 
