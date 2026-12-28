@@ -234,7 +234,7 @@ No `crashes/` entries and a log without a fatal stop
 
 ```sh
 cmake --build --preset app    # build/release/Evil Islands.app (self-contained, ad-hoc signed)
-cmake --build --preset dmg    # build/release/Evil Islands 0.2.dmg
+cmake --build --preset dmg    # build/release/Evil Islands 1.0.dmg
 .venv/bin/python tools/check_app_bundle.py
 ```
 
